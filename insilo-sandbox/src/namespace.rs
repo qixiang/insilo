@@ -19,7 +19,7 @@ use std::os::unix::io::{AsRawFd, OwnedFd};
 
 use nix::{
     sched::{CloneFlags, unshare},
-    unistd::{Uid, getegid, geteuid},
+    unistd::{getegid, geteuid},
 };
 use tracing::debug;
 
@@ -97,31 +97,139 @@ pub fn enter_user_net_ns() -> Result<(), SandboxError> {
 
 /// Write uid_map and gid_map for the child process so it sees itself as UID 0
 /// inside the user namespace (mapped to the real caller UID on the host).
+///
+/// Mapping:
+/// ```text
+/// namespace UID 0 → host UID <caller_uid>   (e.g.  0 → 1000)
+/// namespace GID 0 → host GID <caller_gid>
+/// ```
+///
+/// # Capability note
+///
+/// Two capability-related constraints must be satisfied for the write to work:
+///
+/// 1. **The sandboxed child must call [`drop_all_capabilities`] before
+///    `unshare(CLONE_NEWUSER)`.**  When a process with file capabilities calls
+///    `unshare(CLONE_NEWUSER)`, the kernel marks its kuid as INVALID_UID until
+///    the uid_map is written; `task_dump_owner()` then falls back to
+///    `GLOBAL_ROOT_UID`, making `/proc/{pid}/uid_map` owned by root.  The
+///    pristine writer (still UID 1000) cannot open a root-owned 0644 file with
+///    `O_WRONLY`.  Dropping caps first keeps the child's euid valid so the proc
+///    file is owned by the real UID.
+///
+/// 2. **The pristine writer itself must also have no capabilities** so that the
+///    kernel's unprivileged "map your own UID" exemption in
+///    `new_idmap_permitted()` fires.  We fork a short-lived child and call
+///    `drop_all_capabilities()` inside it before touching the proc files.
+///
+/// After `uid_map "0 {uid} 1"` is written, the sandboxed child's host UID maps
+/// to NS UID 0, and exec'd programs (`ip`, `nft`) gain full capabilities inside
+/// the user namespace via the root override.
 pub fn write_uid_gid_maps(child_pid: u32) -> Result<(), SandboxError> {
-    let uid = geteuid();
-    let gid = getegid();
+    let uid = geteuid().as_raw();
+    let gid = getegid().as_raw();
 
-    // uid_map: "0 <real_uid> 1"
-    let uid_map = format!("0 {} 1\n", uid);
-    std::fs::write(format!("/proc/{}/uid_map", child_pid), uid_map.as_bytes())
-        .map_err(|e| SandboxError::Namespace(format!("uid_map: {e}")))?;
+    // Fork a pristine grandchild with no capabilities so that the kernel's
+    // "map your own UID" exemption applies when writing the proc files.
+    use nix::unistd::{ForkResult, fork};
+    match unsafe { fork() }
+        .map_err(|e| SandboxError::Namespace(format!("fork (uid_map writer): {e}")))?
+    {
+        ForkResult::Child => {
+            // Drop ALL capabilities before touching the proc files.
+            drop_all_capabilities();
 
-    // setgroups must be "deny" before writing gid_map when unprivileged.
-    std::fs::write(format!("/proc/{}/setgroups", child_pid), b"deny")
-        .map_err(|e| SandboxError::Namespace(format!("setgroups: {e}")))?;
-
-    // gid_map: "0 <real_gid> 1"
-    let gid_map = format!("0 {} 1\n", gid);
-    std::fs::write(format!("/proc/{}/gid_map", child_pid), gid_map.as_bytes())
-        .map_err(|e| SandboxError::Namespace(format!("gid_map: {e}")))?;
-
-    debug!(child = child_pid, uid = %uid, gid = %gid, "uid/gid maps written");
-    Ok(())
+            let uid_map = format!("0 {uid} 1\n");
+            let files: &[(&str, &str)] = &[
+                ("uid_map", &uid_map),
+                ("setgroups", "deny"),
+            ];
+            for (name, data) in files {
+                let path = format!("/proc/{child_pid}/{name}");
+                if let Err(e) = std::fs::write(&path, data) {
+                    eprintln!("insilo: write {path}: {e}");
+                    std::process::exit(1);
+                }
+            }
+            let gid_map = format!("0 {gid} 1\n");
+            let path = format!("/proc/{child_pid}/gid_map");
+            if let Err(e) = std::fs::write(&path, &gid_map) {
+                eprintln!("insilo: write {path}: {e}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
+        ForkResult::Parent { child } => {
+            let status = nix::sys::wait::waitpid(child, None)
+                .map_err(|e| SandboxError::Namespace(format!("waitpid (uid_map writer): {e}")))?;
+            match status {
+                nix::sys::wait::WaitStatus::Exited(_, 0) => {
+                    debug!(child = child_pid, uid, gid, "uid/gid maps written (ns 0 → host uid)");
+                    Ok(())
+                }
+                other => Err(SandboxError::Namespace(format!(
+                    "uid_map writer child failed: {other:?}"
+                ))),
+            }
+        }
+    }
 }
 
-/// Format the expected content of `/proc/{pid}/uid_map` for a single 0→uid mapping.
-pub fn uid_map_content(uid: Uid) -> String {
-    format!("0 {} 1\n", uid)
+// ── Capability helpers ──────────────────────────────────────────────────────
+
+/// Linux capability ABI types (version 3 — 64-bit capability sets).
+#[repr(C)]
+struct CapHeader {
+    version: u32,
+    pid: i32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+extern "C" {
+    fn capset(hdrp: *mut CapHeader, datap: *const CapData) -> libc::c_int;
+}
+
+/// Clear all capability sets (effective, permitted, inheritable, ambient) and
+/// reset the `dumpable` flag to 1 (`SUID_DUMP_USER`).
+///
+/// Must be called in the sandboxed child **before** `unshare(CLONE_NEWUSER)`.
+///
+/// Two effects are needed together:
+///
+/// 1. **Capabilities cleared** (`capset` + `PR_CAP_AMBIENT_CLEAR_ALL`):
+///    The kernel's unprivileged "map your own UID" exemption in
+///    `new_idmap_permitted()` only fires when the writer has no capabilities.
+///    This also ensures the pristine uid_map-writer grandchild (which inherits
+///    a copy of these credentials) satisfies the exemption.
+///
+/// 2. **`PR_SET_DUMPABLE 1`**: When a binary runs with file capabilities
+///    (`setcap cap_net_admin+ep`), the kernel sets `mm->dumpable = 0`
+///    (`suid_dumpable`). `task_dump_owner()` checks `get_dumpable(task->mm)`
+///    and returns `uid=0` (global root) for **all** `/proc/{pid}/*` files when
+///    dumpable ≠ 1 (`SUID_DUMP_USER`).  The pristine writer (euid=\<real_uid\>)
+///    then cannot open a root-owned 0644 file with `O_WRONLY`.  Resetting
+///    dumpable to 1 makes `/proc/{pid}/uid_map` owned by the real UID so the
+///    writer can open and write it.
+pub fn drop_all_capabilities() {
+    const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+    const PR_CAP_AMBIENT: libc::c_int = 47;
+    const PR_CAP_AMBIENT_CLEAR_ALL: libc::c_ulong = 4;
+
+    unsafe {
+        let mut hdr = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+        let data = [CapData::default(); 2];
+        capset(&mut hdr, data.as_ptr());
+        // Clear ambient capabilities.
+        libc::prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+        // Reset dumpable so /proc/{pid}/uid_map is owned by the real UID, not root.
+        libc::prctl(libc::PR_SET_DUMPABLE, 1, 0, 0, 0);
+    }
 }
 
 #[cfg(test)]
@@ -145,12 +253,6 @@ mod tests {
     }
 
     #[test]
-    fn uid_map_format() {
-        let uid = Uid::from_raw(1000);
-        assert_eq!(uid_map_content(uid), "0 1000 1\n");
-    }
-
-    #[test]
     fn enter_user_net_ns_in_subprocess() {
         // Run in a fork so we don't affect the test process.
         let status = unsafe { nix::unistd::fork().expect("fork") };
@@ -171,12 +273,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn write_uid_gid_maps_for_self() {
-        // We cannot write uid_map for a process we didn't create in a new user ns.
-        // Just verify the function computes the right content.
-        let uid = geteuid();
-        let content = uid_map_content(uid);
-        assert!(content.contains(&uid.to_string()));
-    }
 }

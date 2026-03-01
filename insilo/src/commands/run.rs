@@ -9,7 +9,7 @@ use insilo_proxy::{
 };
 use insilo_sandbox::{
     landlock::{apply as landlock_apply, LandlockConfig},
-    namespace::{enter_user_net_ns, sync_signal, sync_wait, write_uid_gid_maps, SyncPipe},
+    namespace::{drop_all_capabilities, enter_user_net_ns, sync_signal, sync_wait, write_uid_gid_maps, SyncPipe},
     netns::NetnsSetup,
     seccomp::{apply as seccomp_apply, SeccompConfig, SeccompProfile},
 };
@@ -54,9 +54,10 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
 
     let namespace_enabled = cfg.security.network_namespace;
 
-    // Bind proxy (TCP) and DNS (UDP) sockets now so we know their ports before fork.
-    // Network namespace: bind on 0.0.0.0 so the proxy is reachable from the child namespace
-    // via the veth host IP (10.9.0.1).  Default mode: bind on loopback only.
+    // Bind proxy (TCP) and DNS (UDP) sockets before fork.
+    // Network namespace: bind on 0.0.0.0 so the proxy is reachable from the child
+    // namespace via the veth host IP (10.9.0.1).
+    // Default mode: bind on loopback only.
     let bind_host = if namespace_enabled { "0.0.0.0" } else { "127.0.0.1" };
 
     let proxy_std = {
@@ -73,22 +74,10 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     };
     let dns_port = dns_std.local_addr()?.port();
 
-    // Network namespace plumbing: sync pipe + network namespace config.
-    // The SyncPipe is split so child_read moves into pre_exec and parent_write
-    // stays in the parent for post-fork signalling.
-    let (netns, parent_write, child_read) = if namespace_enabled {
-        let ns = NetnsSetup::new(proxy_port, dns_port);
-        let pipe = SyncPipe::new()?;
-        (Some(ns), Some(pipe.parent_write), Some(pipe.child_read))
-    } else {
-        (None, None, None)
-    };
-
     // Proxy URL exposed to the child.
-    // Network namespace: child reaches the proxy via the veth host IP.
-    // Default: proxy is on the same loopback address.
-    let proxy_url = if let Some(ref ns) = netns {
-        format!("http://{}:{proxy_port}", ns.host_ip)
+    let proxy_url = if namespace_enabled {
+        // Child reaches proxy via veth host IP after namespace is set up.
+        format!("http://10.9.0.1:{proxy_port}")
     } else {
         format!("http://127.0.0.1:{proxy_port}")
     };
@@ -108,119 +97,260 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let mut cmd = std::process::Command::new(program);
     cmd.args(rest);
 
-    // Proxy env vars — everything the child sends goes through the proxy.
     cmd.env("HTTP_PROXY", &proxy_url)
         .env("HTTPS_PROXY", &proxy_url)
         .env("http_proxy", &proxy_url)
         .env("https_proxy", &proxy_url);
 
-    // CA cert — tools that verify TLS need to trust our ephemeral CA.
     cmd.env("SSL_CERT_FILE", &ca_path)
         .env("NODE_EXTRA_CA_CERTS", &ca_path)
         .env("REQUESTS_CA_BUNDLE", &ca_path);
 
-    // Secret placeholders — child never sees the real values.
     for (name, placeholder) in vault.child_env() {
         cmd.env(name, placeholder);
     }
 
     let workspace = cfg.sandbox.workspace.clone();
     let seccomp_enabled = cfg.security.seccomp;
-    let netns_for_child = netns.clone(); // moved into pre_exec
 
+    if namespace_enabled {
+        run_with_namespace(
+            cmd,
+            cfg.security.seccomp,
+            workspace,
+            NetnsSetup::new(proxy_port, dns_port),
+            proxy_std,
+            dns_std,
+            classifier,
+            vault,
+            ca_file,
+        )
+    } else {
+        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca_file)
+    }
+}
+
+// ── Default: Command::spawn() + pre_exec (Landlock + seccomp, no namespace) ─
+
+fn run_default(
+    mut cmd: std::process::Command,
+    workspace: std::path::PathBuf,
+    seccomp_enabled: bool,
+    proxy_std: std::net::TcpListener,
+    dns_std: std::net::UdpSocket,
+    classifier: ZoneClassifier,
+    vault: Arc<SecretVault>,
+    ca_file: NamedTempFile,
+) -> anyhow::Result<i32> {
     // SAFETY: pre_exec runs in the child after fork(), before exec().
-    // The process is single-threaded at this point — safe for namespace
-    // unshare, Landlock, and seccomp.
+    // Single-threaded at this point — safe for Landlock and seccomp.
     unsafe {
         cmd.pre_exec(move || {
-            // Enter isolated user+network namespace, wait for the
-            // parent to write uid/gid maps and configure the veth pair, then
-            // set up the child-side networking and nftables DNAT.
-            if let (Some(ns), Some(ref cr)) = (netns_for_child.as_ref(), child_read.as_ref()) {
-                enter_user_net_ns()
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-                sync_wait(cr)
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-                ns.setup_child_side()
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
-            }
-
-            // Landlock filesystem isolation.
             let ll_cfg = LandlockConfig::new(&workspace);
             landlock_apply(&ll_cfg)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-            // Seccomp syscall filter (applied last — most restrictive).
             if seccomp_enabled {
                 let sc_cfg = SeccompConfig { profile: SeccompProfile::Strict };
                 seccomp_apply(&sc_cfg)
                     .map_err(|e| std::io::Error::other(e.to_string()))?;
             }
-
             Ok(())
         });
     }
 
-    // ── Fork ────────────────────────────────────────────────────────────────
-    // spawn() performs the fork.  The tokio runtime must NOT be running yet.
     let child = cmd.spawn()?;
-    let child_pid = child.id();
 
-    // ── Post-fork parent: network namespace setup ─────────────────────────────
-    // The child is blocked in sync_wait() inside pre_exec.  We write uid/gid
-    // maps (so the child becomes root in its namespace), set up the veth pair,
-    // then signal the child to proceed.
-    if let Some(ref ns) = netns {
-        // Write uid/gid maps — must happen before the child can use its namespace.
-        if let Err(e) = write_uid_gid_maps(child_pid) {
-            warn!("uid/gid map write failed: {e}");
-        }
-
-        // Create veth pair + configure host end (requires CAP_NET_ADMIN).
-        if let Err(e) = ns.setup_parent_side(child_pid) {
-            warn!(
-                "veth setup failed — falling back to proxy-only mode (HTTP_PROXY only): {e}\n\
-                 Tip: grant CAP_NET_ADMIN via: sudo setcap cap_net_admin+ep <insilo-binary>"
-            );
-        }
-
-        // Unblock the child regardless of whether veth succeeded.
-        // If veth failed, the child's setup_child_side() will also fail,
-        // causing it to exit with a non-zero code.
-        if let Some(ref pw) = parent_write {
-            sync_signal(pw).map_err(|e| anyhow::anyhow!("sync signal failed: {e}"))?;
-        }
-    }
-
-    // ── Post-fork: start tokio runtime in the parent ────────────────────────
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
 
     let exit_code = rt.block_on(async move {
-        // Convert std sockets → tokio now that we're inside the runtime.
         let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
         let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-        // Start proxy and DNS background tasks.
         serve_on_listener(proxy_listener, classifier.clone(), vault);
         serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
-        // Wait for the child process without blocking the async runtime.
         let mut child = child;
         let status = tokio::task::spawn_blocking(move || child.wait()).await??;
         Ok::<i32, anyhow::Error>(status.code().unwrap_or(1))
     })?;
 
-    // Network namespace cleanup: remove the host-side veth interface.
-    if let Some(ref ns) = netns {
-        ns.teardown_parent_side();
-    }
-
-    // ca_file drops here — deletes the tempfile after the child has exited.
     drop(ca_file);
-
     Ok(exit_code)
+}
+
+// ── Network namespace: nix::fork() directly to avoid deadlock ──────────────────────────
+//
+// Command::spawn() uses an internal error pipe: the parent blocks inside
+// spawn() waiting for the child to exec() (so it can detect exec errors).
+// If we call sync_wait() inside pre_exec, the child blocks waiting for the
+// parent, which is itself blocked waiting for the child — deadlock.
+//
+// Solution: use nix::fork() directly.  The parent returns immediately after
+// the fork and can proceed with uid/gid map writing and veth setup.  The
+// child uses cmd.exec() (exec-in-place, no second fork) after the network
+// namespace is fully configured.
+
+fn run_with_namespace(
+    mut cmd: std::process::Command,
+    seccomp_enabled: bool,
+    workspace: std::path::PathBuf,
+    ns: NetnsSetup,
+    proxy_std: std::net::TcpListener,
+    dns_std: std::net::UdpSocket,
+    classifier: ZoneClassifier,
+    vault: Arc<SecretVault>,
+    ca_file: NamedTempFile,
+) -> anyhow::Result<i32> {
+    use nix::unistd::{ForkResult, fork};
+
+    // Two sync pipes:
+    //   child_rdy: child → parent (child has called unshare, parent can write uid/gid maps)
+    //   parent_rdy: parent → child (parent has set up veth, child can configure networking)
+    let child_rdy = SyncPipe::new()?;
+    let parent_rdy = SyncPipe::new()?;
+
+    // SAFETY: fork() is safe here — we are single-threaded (tokio not yet started).
+    let fork_result =
+        unsafe { fork() }.map_err(|e| anyhow::anyhow!("fork failed: {e}"))?;
+
+    match fork_result {
+        // ── Child ──────────────────────────────────────────────────────────
+        ForkResult::Child => {
+            // Close the ends we don't need.
+            drop(child_rdy.child_read);    // child writes to parent_write
+            drop(parent_rdy.parent_write); // child reads from child_read
+
+            // Drop all capabilities BEFORE unshare(CLONE_NEWUSER).
+            //
+            // When a process with file capabilities calls unshare(CLONE_NEWUSER),
+            // the kernel marks its kuid as INVALID_UID until the uid_map is
+            // written, causing /proc/{pid}/uid_map to be owned by root (uid=0).
+            // The pristine writer (euid=<real_uid>) then cannot open that file
+            // with O_WRONLY.  Dropping caps first keeps euid valid so the proc
+            // file is owned by the real UID.
+            //
+            // After write_uid_gid_maps() maps "0 <real_uid> 1", this child is
+            // NS-UID 0 and exec'd programs gain full capabilities inside the
+            // user namespace via the root override.
+            drop_all_capabilities();
+
+            // Enter isolated user + network namespace.
+            if let Err(e) = enter_user_net_ns() {
+                eprintln!("insilo: enter_user_net_ns: {e}");
+                std::process::exit(1);
+            }
+
+            // Signal the parent that unshare is done (parent can now write uid/gid maps).
+            if let Err(e) = sync_signal(&child_rdy.parent_write) {
+                eprintln!("insilo: child ready signal: {e}");
+                std::process::exit(1);
+            }
+            drop(child_rdy.parent_write);
+
+            // Wait for the parent to finish uid/gid maps + veth setup.
+            if let Err(e) = sync_wait(&parent_rdy.child_read) {
+                eprintln!("insilo: parent ready wait: {e}");
+                std::process::exit(1);
+            }
+            drop(parent_rdy.child_read);
+
+            // Configure child-side networking (IP, routes, nftables DNAT).
+            if let Err(e) = ns.setup_child_side() {
+                eprintln!("insilo: setup_child_side: {e}");
+                std::process::exit(1);
+            }
+
+            // Landlock filesystem isolation.
+            let ll_cfg = LandlockConfig::new(&workspace);
+            if let Err(e) = landlock_apply(&ll_cfg) {
+                eprintln!("insilo: landlock: {e}");
+                std::process::exit(1);
+            }
+
+            // Seccomp syscall filter (applied last — most restrictive).
+            if seccomp_enabled {
+                let sc_cfg = SeccompConfig { profile: SeccompProfile::Strict };
+                if let Err(e) = seccomp_apply(&sc_cfg) {
+                    eprintln!("insilo: seccomp: {e}");
+                    std::process::exit(1);
+                }
+            }
+
+            // Replace this process with the sandboxed command.
+            // cmd.exec() only returns if exec itself fails.
+            let err = cmd.exec();
+            eprintln!("insilo: exec failed: {err}");
+            std::process::exit(1)
+            // ^ type `!` coerces to anyhow::Result<i32> so the match arm type-checks
+        }
+
+        // ── Parent ─────────────────────────────────────────────────────────
+        ForkResult::Parent { child: child_pid_nix } => {
+            let child_pid = child_pid_nix.as_raw() as u32;
+
+            // Close the ends we don't need.
+            drop(child_rdy.parent_write); // parent reads from child_read
+            drop(parent_rdy.child_read);  // parent writes to parent_write
+
+            // Wait for child to signal it has called unshare().
+            sync_wait(&child_rdy.child_read)
+                .map_err(|e| anyhow::anyhow!("child ready wait: {e}"))?;
+            drop(child_rdy.child_read);
+
+            // Write uid/gid maps so the child is root in its namespace.
+            if let Err(e) = write_uid_gid_maps(child_pid) {
+                warn!("uid/gid map write failed: {e}");
+            }
+
+            // Create veth pair + configure host end (requires CAP_NET_ADMIN).
+            if let Err(e) = ns.setup_parent_side(child_pid) {
+                warn!(
+                    "veth setup failed — child will exit (fallback: remove \
+                     network_namespace=true or grant CAP_NET_ADMIN): {e}"
+                );
+            }
+
+            // Signal child to proceed with networking setup.
+            sync_signal(&parent_rdy.parent_write)
+                .map_err(|e| anyhow::anyhow!("parent ready signal: {e}"))?;
+            drop(parent_rdy.parent_write);
+
+            // Start the tokio runtime and serve proxy + DNS.
+            let rt =
+                tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+
+            let exit_code = rt.block_on(async move {
+                let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
+                let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
+
+                serve_on_listener(proxy_listener, classifier.clone(), vault);
+                serve_on_socket(dns_socket, DnsFilter::new(classifier));
+
+                // Wait for the child without blocking the async runtime.
+                let status = tokio::task::spawn_blocking(move || {
+                    nix::sys::wait::waitpid(child_pid_nix, None)
+                })
+                .await??;
+
+                let code = match status {
+                    nix::sys::wait::WaitStatus::Exited(_, code) => code,
+                    nix::sys::wait::WaitStatus::Signaled(_, sig, _) => {
+                        warn!(signal = ?sig, "child killed by signal");
+                        1
+                    }
+                    other => {
+                        warn!(status = ?other, "unexpected child wait status");
+                        1
+                    }
+                };
+                Ok::<i32, anyhow::Error>(code)
+            })?;
+
+            // Clean up the host-side veth interface.
+            ns.teardown_parent_side();
+
+            drop(ca_file);
+            Ok(exit_code)
+        }
+    }
 }

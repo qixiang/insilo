@@ -10,6 +10,7 @@ dependencies = [
  "insilo-sandbox",
  "anyhow",
  "clap",
+ "nix",
  "serde",
  "tempfile",
  "tokio",

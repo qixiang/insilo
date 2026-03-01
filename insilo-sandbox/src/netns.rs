@@ -34,6 +34,92 @@ use tracing::{debug, warn};
 
 use crate::error::SandboxError;
 
+// ── Capability helpers ───────────────────────────────────────────────────────
+
+/// Linux capability ABI: header + two data words (version 3).
+/// Matches the kernel's `__user_cap_header_struct` / `__user_cap_data_struct`.
+#[repr(C)]
+struct CapHeader {
+    version: u32,
+    pid: i32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+extern "C" {
+    fn capget(hdrp: *mut CapHeader, datap: *mut CapData) -> libc::c_int;
+    fn capset(hdrp: *mut CapHeader, datap: *const CapData) -> libc::c_int;
+}
+
+/// Add `CAP_NET_ADMIN` to the current thread's inheritable and ambient
+/// capability sets so that child processes exec'd from the parent (like `ip`
+/// and `nft`) inherit it across `execve()`.
+///
+/// Without this, capabilities in the effective set are NOT inherited across
+/// `exec()` — only ambient capabilities are.
+///
+/// Precondition: `CAP_NET_ADMIN` must already be in the *permitted* set.
+/// With `setcap cap_net_admin+ep` on the binary that is guaranteed.
+fn raise_ambient_cap_net_admin() -> Result<(), SandboxError> {
+    const CAP_NET_ADMIN: u32 = 12;
+    // Linux capability ABI version 3 (supports 64-bit cap sets via two u32 words).
+    const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+    // prctl option numbers from <linux/prctl.h>
+    const PR_CAP_AMBIENT: libc::c_int = 47;
+    const PR_CAP_AMBIENT_RAISE: libc::c_ulong = 2;
+
+    unsafe {
+        // ── Step 1: read current capability sets ─────────────────────────────
+        let mut hdr = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+        let mut data = [CapData::default(); 2];
+
+        if capget(&mut hdr, data.as_mut_ptr()) != 0 {
+            return Err(SandboxError::Namespace(format!(
+                "capget: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        // ── Step 2: add CAP_NET_ADMIN to inheritable (bit 12, low word) ──────
+        // A thread may raise a bit in its inheritable set as long as the bit is
+        // already in its permitted set — no CAP_SETPCAP needed.
+        data[0].inheritable |= 1u32 << CAP_NET_ADMIN;
+        hdr.version = LINUX_CAPABILITY_VERSION_3;
+        hdr.pid = 0;
+
+        if capset(&mut hdr, data.as_ptr()) != 0 {
+            return Err(SandboxError::Namespace(format!(
+                "capset (inheritable): {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+
+        // ── Step 3: raise CAP_NET_ADMIN to the ambient set ──────────────────
+        // Requires the cap to be in both permitted and inheritable sets (done above).
+        let ret = libc::prctl(
+            PR_CAP_AMBIENT,
+            PR_CAP_AMBIENT_RAISE,
+            CAP_NET_ADMIN as libc::c_ulong,
+            0,
+            0,
+        );
+        if ret != 0 {
+            return Err(SandboxError::Namespace(format!(
+                "prctl PR_CAP_AMBIENT_RAISE: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+    }
+
+    debug!("raised ambient CAP_NET_ADMIN");
+    Ok(())
+}
+
 /// Configuration for the veth pair and DNAT rules.
 #[derive(Clone, Debug)]
 pub struct NetnsSetup {
@@ -83,6 +169,11 @@ impl NetnsSetup {
             "creating veth pair"
         );
 
+        // Raise ambient CAP_NET_ADMIN so that `ip` / `nft` subprocesses inherit
+        // the capability across exec().  Capabilities in the effective set are
+        // NOT inherited across exec() unless they are also in the ambient set.
+        raise_ambient_cap_net_admin()?;
+
         // Create the pair.
         run_tool(
             "ip",
@@ -100,6 +191,24 @@ impl NetnsSetup {
         // Assign IP to the host end.
         let cidr = format!("{}/{}", self.host_ip, self.prefix_len);
         run_tool("ip", &["addr", "add", &cidr, "dev", &self.veth_host])?;
+
+        // Add a high-priority policy-routing rule to force the sandbox subnet
+        // through the main routing table.  Without this, a VPN that installs a
+        // catch-all policy rule (e.g. `from all lookup <vpn_table>`) will route
+        // replies to the child's veth IP through the VPN tunnel instead of back
+        // through the veth, breaking all connectivity.
+        //
+        // Priority 100 < typical VPN rule priority (e.g. 16383), so this rule
+        // is evaluated first.  On hosts without a VPN the rule is a no-op (the
+        // main table already has the direct route via the veth).
+        let subnet = self.sandbox_subnet();
+        if let Err(e) = run_tool(
+            "ip",
+            &["rule", "add", "to", &subnet, "lookup", "main", "priority", "100"],
+        ) {
+            // Non-fatal: rule may already exist if a previous sandbox crashed.
+            warn!("ip rule add (sandbox subnet bypass): {e}");
+        }
 
         debug!(ip = %self.host_ip, iface = %self.veth_host, "host veth configured");
         Ok(())
@@ -165,6 +274,23 @@ impl NetnsSetup {
             // The interface might already be gone if the child crashed.
             warn!("veth teardown: {e}");
         }
+        // Remove the policy-routing bypass rule added in setup_parent_side.
+        let subnet = self.sandbox_subnet();
+        if let Err(e) =
+            run_tool("ip", &["rule", "del", "to", &subnet, "lookup", "main", "priority", "100"])
+        {
+            warn!("ip rule del (sandbox subnet bypass): {e}");
+        }
+    }
+
+    /// Compute the network address (CIDR) for the sandbox's /30 point-to-point
+    /// link, e.g. `"10.9.0.0/30"` for `host_ip=10.9.0.1, prefix_len=30`.
+    fn sandbox_subnet(&self) -> String {
+        let ip = u32::from(self.host_ip);
+        // Build a prefix mask and AND it with the host IP to get the network address.
+        let mask = (!0u32).checked_shl((32 - self.prefix_len) as u32).unwrap_or(0);
+        let network = Ipv4Addr::from(ip & mask);
+        format!("{network}/{}", self.prefix_len)
     }
 }
 

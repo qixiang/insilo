@@ -122,7 +122,11 @@ async fn handle_connect(req: Request<Incoming>, zone: Zone) -> Result<Response<B
 /// Handle a plain (non-CONNECT) HTTP proxy request.
 async fn handle_plain_http(mut req: Request<Incoming>, zone: Zone) -> Result<Response<BoxBody>, ProxyError> {
     let uri = req.uri().clone();
-    let host = uri.authority().map(|a| a.to_string()).unwrap_or_default();
+
+    // Build "host:port" for upstream connection; default to port 80 for HTTP.
+    let host = uri.host().unwrap_or_default();
+    let port = uri.port_u16().unwrap_or(80);
+    let upstream = format!("{host}:{port}");
 
     // Strip hop-by-hop headers and additional Zone 2 sensitive headers.
     {
@@ -139,7 +143,7 @@ async fn handle_plain_http(mut req: Request<Incoming>, zone: Zone) -> Result<Res
         }
     }
 
-    let addr = host_to_addr(&host).await?;
+    let addr = host_to_addr(&upstream).await?;
     let stream = TcpStream::connect(addr).await.map_err(ProxyError::Io)?;
     let io = TokioIo::new(stream);
 
