@@ -5,11 +5,12 @@
 /// ```text
 /// main() [single-threaded]:
 ///   1. prepare_sync_pipe() → 4 fds
-///   2. Command::pre_exec(|| enter_user_net_ns(); wait_for_parent_ready())
+///   2. Command::pre_exec(|| enter_user_net_ns(); sync_wait())
 ///   3. .spawn()   ← fork() here, pre-tokio
 ///   4. parent: write uid/gid maps for child
-///   5. parent: signal child to proceed
-///   6. parent: start tokio, start proxy+DNS, await child
+///   5. parent: configure veth (network namespace mode)
+///   6. parent: sync_signal() — child unblocks
+///   7. parent: start tokio, start proxy+DNS, await child
 /// ```
 ///
 /// The child unshares CLONE_NEWUSER | CLONE_NEWNET to get an isolated network
@@ -18,7 +19,7 @@ use std::os::unix::io::{AsRawFd, OwnedFd};
 
 use nix::{
     sched::{CloneFlags, unshare},
-    unistd::{Pid, Uid, getegid, geteuid},
+    unistd::{Uid, getegid, geteuid},
 };
 use tracing::debug;
 
@@ -47,27 +48,38 @@ impl SyncPipe {
 
     /// Child side: wait until parent signals READY.
     pub fn child_wait(&self) -> Result<(), SandboxError> {
-        let mut buf = [0u8; 1];
-        loop {
-            match nix::unistd::read(self.child_read.as_raw_fd(), &mut buf) {
-                Ok(1) if buf[0] == b'R' => return Ok(()),
-                Ok(1) => {}
-                Ok(0) => {
-                    return Err(SandboxError::Namespace("sync pipe closed before READY".into()))
-                }
-                Ok(_) => {}
-                Err(nix::errno::Errno::EINTR) => continue,
-                Err(e) => return Err(SandboxError::Namespace(format!("pipe read: {e}"))),
-            }
-        }
+        sync_wait(&self.child_read)
     }
 
     /// Parent side: signal the child that uid/gid maps are written.
     pub fn parent_signal_ready(&self) -> Result<(), SandboxError> {
-        nix::unistd::write(&self.parent_write, b"R")
-            .map(|_| ())
-            .map_err(|e| SandboxError::Namespace(format!("pipe write: {e}")))
+        sync_signal(&self.parent_write)
     }
+}
+
+/// Standalone child-side wait: blocks until the parent writes b'R' on the fd.
+///
+/// Use this when the `OwnedFd` has been moved into a `pre_exec` closure
+/// without constructing a full `SyncPipe`.
+pub fn sync_wait(fd: &OwnedFd) -> Result<(), SandboxError> {
+    let mut buf = [0u8; 1];
+    loop {
+        match nix::unistd::read(fd.as_raw_fd(), &mut buf) {
+            Ok(1) if buf[0] == b'R' => return Ok(()),
+            Ok(1) => {}
+            Ok(0) => return Err(SandboxError::Namespace("sync pipe closed before READY".into())),
+            Ok(_) => {}
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(e) => return Err(SandboxError::Namespace(format!("pipe read: {e}"))),
+        }
+    }
+}
+
+/// Standalone parent-side signal: writes b'R' to unblock the child.
+pub fn sync_signal(fd: &OwnedFd) -> Result<(), SandboxError> {
+    nix::unistd::write(fd, b"R")
+        .map(|_| ())
+        .map_err(|e| SandboxError::Namespace(format!("pipe write: {e}")))
 }
 
 /// Enter a new user + network namespace.
@@ -85,7 +97,7 @@ pub fn enter_user_net_ns() -> Result<(), SandboxError> {
 
 /// Write uid_map and gid_map for the child process so it sees itself as UID 0
 /// inside the user namespace (mapped to the real caller UID on the host).
-pub fn write_uid_gid_maps(child_pid: Pid) -> Result<(), SandboxError> {
+pub fn write_uid_gid_maps(child_pid: u32) -> Result<(), SandboxError> {
     let uid = geteuid();
     let gid = getegid();
 
@@ -103,7 +115,7 @@ pub fn write_uid_gid_maps(child_pid: Pid) -> Result<(), SandboxError> {
     std::fs::write(format!("/proc/{}/gid_map", child_pid), gid_map.as_bytes())
         .map_err(|e| SandboxError::Namespace(format!("gid_map: {e}")))?;
 
-    debug!(child = %child_pid, uid = %uid, gid = %gid, "uid/gid maps written");
+    debug!(child = child_pid, uid = %uid, gid = %gid, "uid/gid maps written");
     Ok(())
 }
 

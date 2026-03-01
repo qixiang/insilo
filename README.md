@@ -181,6 +181,16 @@ TAVILY_API_KEY    = "tvly-..."
 # ptrace, process_vm_readv, kexec_load, init_module, mount, etc. are blocked.
 seccomp = true
 
+# Enable network namespace isolation.
+# When true, the child runs in CLONE_NEWUSER | CLONE_NEWNET.  A veth pair
+# bridges it to the proxy, and nftables DNAT forces ALL outbound traffic
+# through the proxy — even processes that ignore HTTP_PROXY.
+#
+# Requires CAP_NET_ADMIN in the host network namespace.
+# Grant it without running as root:
+#   sudo setcap cap_net_admin+ep target/release/insilo
+network_namespace = false
+
 # Capabilities to drop (informational — capability dropping is done via
 # the user namespace with network namespace isolation; listed here for documentation).
 drop_capabilities = [
@@ -357,20 +367,67 @@ insilo/
 
 ---
 
+## Network Namespace Isolation
+
+Enable with `security.network_namespace = true` in your config (or pass `--config`).
+
+When enabled, the flow becomes:
+
+```
+Child pre_exec:
+  1. CLONE_NEWUSER | CLONE_NEWNET   → isolated network stack, child is root in ns
+  2. sync_wait()                    → block until parent finishes veth setup
+
+Parent (post-fork, pre-tokio):
+  3. write_uid_gid_maps(child_pid)  → child becomes UID 0 inside its namespace
+  4. ip link add insilo-h-XXXX type veth peer name insilo-s-XXXX
+  5. ip link set insilo-s-XXXX netns <child_pid>
+  6. ip link set insilo-h-XXXX up; ip addr add 10.9.0.1/30 dev insilo-h-XXXX
+  7. sync_signal()                  → unblock child
+
+Child (after sync_wait returns):
+  8. ip link set lo up; ip link set insilo-s-XXXX up
+  9. ip addr add 10.9.0.2/30 dev insilo-s-XXXX
+ 10. ip route add default via 10.9.0.1
+ 11. nft: DNAT all TCP → 10.9.0.1:PROXY_PORT
+         DNAT UDP/53  → 10.9.0.1:DNS_PORT
+ 12. Landlock → seccomp → exec()
+```
+
+All outbound traffic is now forced through the proxy regardless of whether the
+agent respects `HTTP_PROXY`.
+
+**Privilege requirement:** `ip link set ... netns <pid>` requires `CAP_NET_ADMIN`
+in the host network namespace.  Grant it without running as root:
+
+```bash
+sudo setcap cap_net_admin+ep target/release/insilo
+```
+
+If the veth setup fails (e.g. missing capability or `iproute2`/`nftables` not
+installed), insilo logs a warning and the child fails to configure its network,
+exiting with a non-zero code.  Set `network_namespace = false` to fall back to
+proxy-only behaviour.
+
+---
+
 ## Limitations
 
+### Default (network_namespace = false)
+
 - **Proxy bypass possible:** An agent that ignores `HTTP_PROXY` (e.g. opens raw
-  TCP sockets directly) can bypass zone enforcement. Network namespace (
-  + nftables DNAT) closes this gap by redirecting all traffic at the kernel level.
+  TCP sockets directly) can bypass zone enforcement.  Enable network namespace isolation to close
+  this gap.
+
+- **DNS filtering is advisory:** Without `CLONE_NEWNET` + nftables, a process can
+  query any DNS server directly.  Enable network namespace isolation to enforce it.
+
+### Default + network namespace
 
 - **CONNECT tunnels are opaque:** HTTPS traffic via CONNECT is tunnelled without
   TLS interception. Secret injection does not work for HTTPS Zone 1 requests yet.
   The TLS MITM infrastructure (`ca.rs`, `mitm.rs`) is implemented and ready to
-  be wired in.
-
-- **DNS filtering is advisory:** Without `CLONE_NEWNET` + nftables redirect, a
-  process can use any DNS server directly. The DNS filter server is running and
-  correct; enforcement requires Network namespace wiring.
+  be wired in (microVM isolation).
 
 - **No VM boundary:** Landlock and seccomp share the host kernel. A kernel
   exploit bypasses both. microVM isolation adds a libkrun microVM for full kernel
@@ -383,5 +440,5 @@ insilo/
 | Milestone | Status | Description |
 |---|---|---|
 | Sandbox | **Done** | Landlock + seccomp + HTTP proxy (three-zone) + DNS filter + secret substitution |
-| Network namespace | Planned | `CLONE_NEWNET` + veth + nftables DNAT (force all traffic through proxy); libkrun microVM |
-| MCP gate | Planned | TLS MITM on CONNECT; MCP gate TUI; warm VM pool snapshots |
+| Network namespace | **Done** | `CLONE_NEWUSER\|CLONE_NEWNET` + veth + nftables DNAT (force all traffic through proxy) |
+| MCP gate | Planned | libkrun microVM; TLS MITM on CONNECT; MCP gate TUI; warm VM pool snapshots |

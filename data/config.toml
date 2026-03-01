@@ -10,6 +10,10 @@ allow_hosts = []
 
 [security]
 seccomp = true
+# Enable network namespace isolation.
+# Requires CAP_NET_ADMIN on the host (or: sudo setcap cap_net_admin+ep insilo).
+# Set to true to force ALL child traffic through the proxy via nftables DNAT.
+network_namespace = false
 drop_capabilities = [
     "CAP_NET_RAW",
     "CAP_SYS_PTRACE",

@@ -54,6 +54,16 @@ impl Default for NetworkSection {
 #[serde(deny_unknown_fields)]
 pub struct SecuritySection {
     pub seccomp: bool,
+    /// Enable network namespace isolation.
+    ///
+    /// When `true`, the child is placed in a `CLONE_NEWUSER | CLONE_NEWNET`
+    /// namespace.  A veth pair is created so the proxy and DNS filter are
+    /// reachable, and nftables DNAT rules force *all* outbound traffic through
+    /// them — even processes that ignore `HTTP_PROXY`.
+    ///
+    /// Requires `CAP_NET_ADMIN` in the host network namespace (or root).
+    /// Set to `false` (the default) for proxy-only behaviour.
+    pub network_namespace: bool,
     pub drop_capabilities: Vec<String>,
 }
 
@@ -61,6 +71,7 @@ impl Default for SecuritySection {
     fn default() -> Self {
         Self {
             seccomp: true,
+            network_namespace: false,
             drop_capabilities: vec![
                 "CAP_NET_RAW".to_string(),
                 "CAP_SYS_PTRACE".to_string(),

@@ -2,5 +2,6 @@
 
 pub mod error;
 pub mod landlock;
-pub mod seccomp;
 pub mod namespace;
+pub mod netns;
+pub mod seccomp;
