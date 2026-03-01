@@ -1,0 +1,15 @@
+[package]
+name = "insilo-sandbox"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace   = true
+tempfile.workspace  = true
+libc                = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace    = true
+seccompiler.workspace = true
+nix.workspace         = true

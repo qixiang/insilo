@@ -1,0 +1,165 @@
+use std::{collections::HashMap, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const DEFAULT_CONFIG: &str = include_str!("../../data/config.toml");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub sandbox: SandboxSection,
+    #[serde(default)]
+    pub network: NetworkSection,
+    #[serde(default)]
+    pub secrets: HashMap<String, String>,
+    #[serde(default)]
+    pub security: SecuritySection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxSection {
+    /// Directory the agent gets read-write access to.
+    pub workspace: PathBuf,
+}
+
+impl Default for SandboxSection {
+    fn default() -> Self {
+        Self {
+            workspace: PathBuf::from("."),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkSection {
+    /// Allow Zone 2 (GET-only public web) traffic.
+    pub zone2_enabled: bool,
+    /// Zone 1 hostnames (full access + secret injection).
+    pub allow_hosts: Vec<String>,
+}
+
+impl Default for NetworkSection {
+    fn default() -> Self {
+        Self {
+            zone2_enabled: true,
+            allow_hosts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecuritySection {
+    pub seccomp: bool,
+    pub drop_capabilities: Vec<String>,
+}
+
+impl Default for SecuritySection {
+    fn default() -> Self {
+        Self {
+            seccomp: true,
+            drop_capabilities: vec![
+                "CAP_NET_RAW".to_string(),
+                "CAP_SYS_PTRACE".to_string(),
+                "CAP_SYS_ADMIN".to_string(),
+                "CAP_MKNOD".to_string(),
+            ],
+        }
+    }
+}
+
+impl Config {
+    /// Load config from a file, falling back to built-in defaults.
+    pub fn load(path: Option<&PathBuf>) -> anyhow::Result<Self> {
+        let source = match path {
+            Some(p) => {
+                let content = std::fs::read_to_string(p)
+                    .map_err(|e| anyhow::anyhow!("cannot read config {:?}: {e}", p))?;
+                content
+            }
+            None => {
+                // Try insilo.toml in the current directory; fall back to defaults.
+                if let Ok(content) = std::fs::read_to_string("insilo.toml") {
+                    content
+                } else {
+                    return Ok(Self::default_config());
+                }
+            }
+        };
+
+        let cfg: Config = toml::from_str(&source)
+            .map_err(|e| anyhow::anyhow!("invalid config: {e}"))?;
+        Ok(cfg)
+    }
+
+    /// Parse the built-in default config (always succeeds).
+    pub fn default_config() -> Self {
+        toml::from_str(DEFAULT_CONFIG).expect("built-in config.toml is invalid")
+    }
+
+    /// Return the config serialised back to TOML.
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).expect("Config serialisation failed")
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::default_config()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_parses() {
+        let cfg = Config::default_config();
+        assert_eq!(cfg.sandbox.workspace, PathBuf::from("."));
+        assert!(cfg.network.zone2_enabled);
+        assert!(cfg.network.allow_hosts.is_empty());
+        assert!(cfg.security.seccomp);
+        assert!(cfg.security.drop_capabilities.contains(&"CAP_NET_RAW".to_string()));
+    }
+
+    #[test]
+    fn round_trip() {
+        let cfg = Config::default_config();
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.sandbox.workspace, cfg.sandbox.workspace);
+        assert_eq!(cfg2.network.zone2_enabled, cfg.network.zone2_enabled);
+    }
+
+    #[test]
+    fn unknown_field_rejected() {
+        let bad = "[sandbox]\nworkspace = \".\"\nunknown_field = true\n";
+        assert!(toml::from_str::<Config>(bad).is_err());
+    }
+
+    #[test]
+    fn secret_keys_round_trip() {
+        let toml_str =
+            "[sandbox]\nworkspace = \".\"\n[secrets]\nANTHROPIC_API_KEY = \"sk-ant-test\"\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(
+            cfg.secrets.get("ANTHROPIC_API_KEY").map(String::as_str),
+            Some("sk-ant-test")
+        );
+        // Secrets must survive a TOML round-trip.
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.secrets.get("ANTHROPIC_API_KEY"), cfg.secrets.get("ANTHROPIC_API_KEY"));
+    }
+
+    #[test]
+    fn workspace_path_preserved() {
+        let toml_str = "[sandbox]\nworkspace = \"/tmp/myproject\"\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.sandbox.workspace, PathBuf::from("/tmp/myproject"));
+    }
+}

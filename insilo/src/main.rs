@@ -1,0 +1,26 @@
+mod cli;
+mod commands;
+mod config;
+
+use clap::Parser;
+use cli::{Cli, Command};
+
+fn init_tracing() {
+    use tracing_subscriber::{EnvFilter, fmt};
+    fmt()
+        .with_env_filter(
+            EnvFilter::try_from_env("INSILO_LOG").unwrap_or_else(|_| EnvFilter::new("warn")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+fn main() {
+    init_tracing();
+    let cli = Cli::parse();
+    let exit_code = match cli.command {
+        Command::Run(args) => commands::run::run(args),
+        Command::Config(args) => commands::config::config(args.subcommand),
+    };
+    std::process::exit(exit_code);
+}

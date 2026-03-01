@@ -1,0 +1,18 @@
+[sandbox]
+workspace = "."
+
+[network]
+zone2_enabled = true
+allow_hosts = []
+
+[secrets]
+# ANTHROPIC_API_KEY = "sk-ant-..."
+
+[security]
+seccomp = true
+drop_capabilities = [
+    "CAP_NET_RAW",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_ADMIN",
+    "CAP_MKNOD",
+]

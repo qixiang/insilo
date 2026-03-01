@@ -1,0 +1,20 @@
+[package]
+name = "insilo"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "insilo"
+path = "src/main.rs"
+
+[dependencies]
+insilo-sandbox = { path = "../insilo-sandbox" }
+insilo-proxy   = { path = "../insilo-proxy" }
+anyhow.workspace             = true
+clap.workspace               = true
+serde.workspace              = true
+toml.workspace               = true
+tracing.workspace            = true
+tracing-subscriber.workspace = true
+tokio.workspace              = true
+tempfile.workspace           = true
