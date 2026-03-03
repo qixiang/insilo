@@ -337,6 +337,15 @@ async fn run_mitm(
                     .to_bytes()
             };
 
+            if zone == Zone::Zone1 {
+                info!(
+                    host = domain,
+                    status = %parts.status,
+                    bytes = resp_bytes.len(),
+                    "Zone1 MITM response"
+                );
+            }
+
             Ok(Response::from_parts(
                 parts,
                 Full::new(resp_bytes).map_err(|n| match n {}).boxed(),
@@ -460,6 +469,10 @@ async fn handle_plain_http(
             .map_err(|e| ProxyError::Hyper(e.to_string()))?
             .to_bytes()
     };
+
+    if zone == Zone::Zone1 {
+        info!(host, status = %parts.status, bytes = body_bytes.len(), "Zone1 response");
+    }
 
     Ok(Response::from_parts(
         parts,
