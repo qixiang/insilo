@@ -91,7 +91,7 @@ async fn serve_request(
         // Apply secret injection (Zone 1) / auth-header stripping (Zone 2/3).
         state.vault.inject_into_request(&mut req, zone);
 
-        handle_plain_http(req, zone).await
+        handle_plain_http(req, zone, state.vault.clone()).await
     }
 }
 
@@ -283,7 +283,8 @@ async fn run_mitm(
                 .await
                 .map_err(|e| ProxyError::Hyper(e.to_string()))?
                 .to_bytes();
-            let path = parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
+            // Owned string so the borrow of parts.uri is released before we assign to it.
+            let path = parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/").to_string();
             parts.uri = if upstream_is_h2 {
                 // H2 client needs absolute-form URI so hyper derives :scheme/:authority.
                 format!("https://{domain}{path}")
@@ -293,6 +294,21 @@ async fn run_mitm(
                 // H1 client needs origin-form URI (path only; Host header carries authority).
                 path.parse().unwrap_or_else(|_| "/".parse().unwrap())
             };
+
+            // Zone 1 audit: log every tunnelled request and scan for secret leakage.
+            if zone == Zone::Zone1 {
+                info!(host = domain, method = %parts.method, path, "Zone1 MITM request");
+                let mut leaked = vault.detect_leaks(&path);
+                if let Ok(body_str) = std::str::from_utf8(&body_bytes) {
+                    leaked.extend(vault.detect_leaks(body_str));
+                    leaked.sort();
+                    leaked.dedup();
+                }
+                if !leaked.is_empty() {
+                    warn!(host = domain, ?leaked, "Zone1: real secret value in MITM request — possible exfiltration");
+                }
+            }
+
             let upstream_req = Request::from_parts(parts, Full::new(body_bytes));
 
             let upstream_resp = sender.send_request(upstream_req).await?;
@@ -348,6 +364,7 @@ async fn run_mitm(
 async fn handle_plain_http(
     mut req: Request<Incoming>,
     zone: Zone,
+    vault: Arc<SecretVault>,
 ) -> Result<Response<BoxBody>, ProxyError> {
     let uri = req.uri().clone();
 
@@ -400,6 +417,21 @@ async fn handle_plain_http(
         .await
         .map_err(|e| ProxyError::Hyper(e.to_string()))?
         .to_bytes();
+
+    // Zone 1 audit: log every outbound request and scan for secret leakage.
+    if zone == Zone::Zone1 {
+        info!(host, method = %parts.method, path, "Zone1 request");
+        let mut leaked = vault.detect_leaks(path);
+        if let Ok(body_str) = std::str::from_utf8(&body_bytes) {
+            leaked.extend(vault.detect_leaks(body_str));
+            leaked.sort();
+            leaked.dedup();
+        }
+        if !leaked.is_empty() {
+            warn!(host, ?leaked, "Zone1: real secret value in outbound request — possible exfiltration");
+        }
+    }
+
     let client_req = Request::from_parts(parts, Full::new(body_bytes));
 
     let upstream_resp = sender

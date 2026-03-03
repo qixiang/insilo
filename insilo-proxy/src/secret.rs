@@ -108,6 +108,32 @@ impl SecretVault {
         result
     }
 
+    /// Scan `text` for any real secret value that has leaked into a URL, query
+    /// parameter, or request body.
+    ///
+    /// Returns the env-var name of each matching secret (safe to log — never the
+    /// value itself).  Used to detect confused-deputy exfiltration attempts such as
+    /// `https://allowlisted-api.com?ref=<real-key>`.
+    pub fn detect_leaks(&self, text: &str) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .entries
+            .iter()
+            .filter_map(|(placeholder, real)| {
+                if !real.is_empty() && text.contains(real.as_str()) {
+                    let name = placeholder
+                        .strip_prefix(PLACEHOLDER_PREFIX)
+                        .unwrap_or(placeholder.as_str());
+                    Some(name.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -197,5 +223,41 @@ mod tests {
             req.headers().get("Authorization").unwrap().to_str().unwrap(),
             "Bearer some-other-token"
         );
+    }
+
+    #[test]
+    fn detect_leaks_finds_real_value_in_url() {
+        let vault = make_vault(&[("ANTHROPIC_API_KEY", "sk-ant-real123")]);
+        let leaked = vault.detect_leaks("https://api.example.com?ref=sk-ant-real123&q=hello");
+        assert_eq!(leaked, vec!["ANTHROPIC_API_KEY"]);
+    }
+
+    #[test]
+    fn detect_leaks_empty_when_no_match() {
+        let vault = make_vault(&[("ANTHROPIC_API_KEY", "sk-ant-real123")]);
+        let leaked = vault.detect_leaks("https://api.example.com?q=hello+world");
+        assert!(leaked.is_empty());
+    }
+
+    #[test]
+    fn detect_leaks_empty_vault_is_safe() {
+        let vault = SecretVault::default();
+        let leaked = vault.detect_leaks("any-text-sk-ant-whatever");
+        assert!(leaked.is_empty());
+    }
+
+    #[test]
+    fn detect_leaks_placeholder_not_flagged() {
+        // Placeholders in URLs are the agent's normal env values, not the real secret.
+        let vault = make_vault(&[("KEY", "real-secret-value")]);
+        let leaked = vault.detect_leaks("https://example.com?k=sk-placeholder-KEY");
+        assert!(leaked.is_empty(), "placeholder in URL is not a real secret leak");
+    }
+
+    #[test]
+    fn detect_leaks_multiple_secrets() {
+        let vault = make_vault(&[("KEY_A", "secret-aaa"), ("KEY_B", "secret-bbb")]);
+        let leaked = vault.detect_leaks("body contains secret-aaa and secret-bbb embedded");
+        assert_eq!(leaked, vec!["KEY_A", "KEY_B"]);
     }
 }
