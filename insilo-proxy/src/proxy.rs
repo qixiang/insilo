@@ -532,6 +532,38 @@ mod tests {
         ZoneClassifier::new(hosts.iter().map(|s| s.to_string()).collect(), true)
     }
 
+    /// One-shot HTTP/1.1 server that records the `Authorization` header from the first
+    /// request and responds 200.  Returns `(port, captured_auth)`.
+    ///
+    /// Used to verify what the proxy actually forwarded to the upstream — the real secret
+    /// (Zone 1) or nothing (Zone 2 / Zone 3 should strip).
+    async fn auth_echo_server() -> (u16, Arc<Mutex<Option<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let cap2 = captured.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                if let Ok(n) = stream.read(&mut buf).await {
+                    let raw = String::from_utf8_lossy(&buf[..n]);
+                    for line in raw.lines() {
+                        if line.to_ascii_lowercase().starts_with("authorization:") {
+                            let val = line["authorization:".len()..].trim().to_string();
+                            *cap2.lock().await = Some(val);
+                            break;
+                        }
+                    }
+                }
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        (port, captured)
+    }
+
     #[tokio::test]
     async fn proxy_binds_on_ephemeral_port() {
         let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
@@ -605,5 +637,94 @@ mod tests {
         conn.read_to_end(&mut buf).await.unwrap();
         let response = String::from_utf8_lossy(&buf);
         assert!(response.contains("403"), "expected 403, got: {response}");
+    }
+
+    /// Zone 1: proxy must substitute the placeholder with the real secret before
+    /// forwarding to the upstream.
+    ///
+    /// The proxy classifies by the `Host` header, so we can use a fake Zone 1 hostname
+    /// (`zone1.example.com`) while pointing the request URI at our local echo server.
+    /// The echo server records whatever `Authorization` value it receives.
+    #[tokio::test]
+    async fn zone1_injects_secret_into_auth_header() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (echo_port, received_auth) = auth_echo_server().await;
+
+        let secrets: std::collections::HashMap<String, String> =
+            [("MY_KEY".to_string(), "real-value-abc".to_string())].into();
+        let vault = Arc::new(SecretVault::from_config(&secrets));
+        let cls = ZoneClassifier::new(vec!["zone1.example.com".to_string()], true);
+
+        let std_l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_l.set_nonblocking(true).unwrap();
+        let proxy_addr = std_l.local_addr().unwrap();
+        let ca = Arc::new(CaConfig::generate().unwrap());
+        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca);
+
+        // Host: zone1.example.com → Zone 1; URI authority points at our echo server.
+        let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
+        let req = format!(
+            "GET http://127.0.0.1:{echo_port}/ HTTP/1.1\r\n\
+             Host: zone1.example.com\r\n\
+             Authorization: Bearer sk-placeholder-MY_KEY\r\n\
+             Connection: close\r\n\r\n"
+        );
+        conn.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        conn.read_to_end(&mut buf).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&buf).contains("200"),
+            "echo server should respond 200"
+        );
+
+        let auth = received_auth.lock().await.clone();
+        assert_eq!(
+            auth.as_deref(),
+            Some("Bearer real-value-abc"),
+            "Zone 1: proxy must substitute placeholder with real secret"
+        );
+    }
+
+    /// Zone 2: proxy must strip auth headers entirely — neither the placeholder
+    /// nor the real value should reach the upstream.
+    #[tokio::test]
+    async fn zone2_strips_auth_header_from_upstream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (echo_port, received_auth) = auth_echo_server().await;
+
+        let secrets: std::collections::HashMap<String, String> =
+            [("MY_KEY".to_string(), "real-value-abc".to_string())].into();
+        let vault = Arc::new(SecretVault::from_config(&secrets));
+        // No allowlist → public.example.com falls into Zone 2.
+        let cls = ZoneClassifier::new(vec![], true);
+
+        let std_l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_l.set_nonblocking(true).unwrap();
+        let proxy_addr = std_l.local_addr().unwrap();
+        let ca = Arc::new(CaConfig::generate().unwrap());
+        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca);
+
+        let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
+        let req = format!(
+            "GET http://127.0.0.1:{echo_port}/ HTTP/1.1\r\n\
+             Host: public.example.com\r\n\
+             Authorization: Bearer sk-placeholder-MY_KEY\r\n\
+             Connection: close\r\n\r\n"
+        );
+        conn.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        conn.read_to_end(&mut buf).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&buf).contains("200"),
+            "echo server should respond 200"
+        );
+
+        let auth = received_auth.lock().await.clone();
+        assert!(
+            auth.is_none(),
+            "Zone 2: Authorization header must be stripped, but upstream got: {auth:?}"
+        );
     }
 }
