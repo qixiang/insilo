@@ -39,9 +39,10 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     // ── Pre-fork: everything here runs single-threaded ──────────────────────
 
     // Ephemeral CA — written to a tempfile so the child can find it via SSL_CERT_FILE.
-    let ca = CaConfig::generate()?;
+    let ca = Arc::new(CaConfig::generate()?);
     let mut ca_file = NamedTempFile::new()?;
-    ca_file.write_all(ca.ca_cert_der.as_ref())?;
+    // Write PEM (not DER) — SSL_CERT_FILE and equivalents expect PEM format.
+    ca_file.write_all(ca.ca_cert_pem().as_bytes())?;
     ca_file.flush()?;
     let ca_path = ca_file.path().to_path_buf();
 
@@ -123,10 +124,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             dns_std,
             classifier,
             vault,
+            ca.clone(),
             ca_file,
         )
     } else {
-        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca_file)
+        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, ca_file)
     }
 }
 
@@ -140,6 +142,7 @@ fn run_default(
     dns_std: std::net::UdpSocket,
     classifier: ZoneClassifier,
     vault: Arc<SecretVault>,
+    ca: Arc<CaConfig>,
     ca_file: NamedTempFile,
 ) -> anyhow::Result<i32> {
     // SAFETY: pre_exec runs in the child after fork(), before exec().
@@ -166,7 +169,7 @@ fn run_default(
         let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
         let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-        serve_on_listener(proxy_listener, classifier.clone(), vault);
+        serve_on_listener(proxy_listener, classifier.clone(), vault, ca);
         serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
         let mut child = child;
@@ -199,6 +202,7 @@ fn run_with_namespace(
     dns_std: std::net::UdpSocket,
     classifier: ZoneClassifier,
     vault: Arc<SecretVault>,
+    ca: Arc<CaConfig>,
     ca_file: NamedTempFile,
 ) -> anyhow::Result<i32> {
     use nix::unistd::{ForkResult, fork};
@@ -323,7 +327,7 @@ fn run_with_namespace(
                 let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
                 let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-                serve_on_listener(proxy_listener, classifier.clone(), vault);
+                serve_on_listener(proxy_listener, classifier.clone(), vault, ca);
                 serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
                 // Wait for the child without blocking the async runtime.

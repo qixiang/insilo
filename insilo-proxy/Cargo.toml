@@ -16,4 +16,5 @@ tokio-rustls.workspace = true
 rcgen.workspace        = true
 dashmap.workspace      = true
 rustls-native-certs    = "0.8"
+webpki-roots.workspace = true
 hickory-proto.workspace  = true

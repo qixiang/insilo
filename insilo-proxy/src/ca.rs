@@ -71,6 +71,13 @@ impl CaConfig {
         })
     }
 
+    /// Return the CA certificate in PEM format.
+    /// Use this for `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS` / `REQUESTS_CA_BUNDLE`
+    /// env vars so the sandboxed child trusts our MITM certificates.
+    pub fn ca_cert_pem(&self) -> String {
+        self.ca_cert.pem()
+    }
+
     /// Return (or generate and cache) a leaf cert for `domain`.
     pub fn cert_for_domain(&self, domain: &str) -> Result<LeafCert, ProxyError> {
         if let Some(leaf) = self.cache.get(domain) {

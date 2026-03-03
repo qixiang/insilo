@@ -8,11 +8,18 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use tokio::net::{TcpListener, TcpStream};
+use rustls::{ClientConfig, pki_types::ServerName};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Mutex,
+};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::{debug, info, warn};
 
 use crate::{
+    ca::CaConfig,
     error::ProxyError,
+    mitm::{client_config, server_config_for_domain},
     secret::SecretVault,
     zone::{Zone, ZoneClassifier},
 };
@@ -49,6 +56,8 @@ fn error_response(status: StatusCode, body: &'static str) -> Response<BoxBody> {
 struct ProxyState {
     classifier: Arc<ZoneClassifier>,
     vault: Arc<SecretVault>,
+    ca: Arc<CaConfig>,
+    client_cfg: Arc<ClientConfig>,
 }
 
 /// Serve one HTTP request (CONNECT tunnel or plain proxy request).
@@ -68,8 +77,7 @@ async fn serve_request(
     }
 
     if req.method() == Method::CONNECT {
-        // Zone 2 CONNECT is allowed (the inner stream is opaque without MITM).
-        handle_connect(req, zone).await
+        handle_connect(req, zone, state).await
     } else {
         // Zone 2 — only GET and HEAD for plain HTTP.
         if zone == Zone::Zone2 && req.method() != Method::GET && req.method() != Method::HEAD {
@@ -87,12 +95,19 @@ async fn serve_request(
     }
 }
 
-/// Handle HTTP CONNECT tunnelling.
-async fn handle_connect(req: Request<Incoming>, zone: Zone) -> Result<Response<BoxBody>, ProxyError> {
+/// Handle HTTP CONNECT by performing a full TLS MITM interception.
+async fn handle_connect(
+    req: Request<Incoming>,
+    zone: Zone,
+    state: ProxyState,
+) -> Result<Response<BoxBody>, ProxyError> {
+    // "host:port" from the CONNECT authority (e.g. "api.anthropic.com:443").
     let host = req.uri().authority().map(|a| a.to_string()).unwrap_or_default();
+    // Bare hostname for SNI and leaf-cert generation.
+    let domain = req.uri().host().unwrap_or("").to_string();
     debug!(host, ?zone, "CONNECT tunnel");
 
-    let stream = match TcpStream::connect(&host).await {
+    let upstream = match TcpStream::connect(&host).await {
         Ok(s) => s,
         Err(e) => {
             warn!(host, "CONNECT: upstream connect failed: {e}");
@@ -100,13 +115,12 @@ async fn handle_connect(req: Request<Incoming>, zone: Zone) -> Result<Response<B
         }
     };
 
+    // Return 200 to the client before the upgrade; then run MITM in a task.
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
-                let mut upgraded = TokioIo::new(upgraded);
-                let mut stream = stream;
-                if let Err(e) = tokio::io::copy_bidirectional(&mut upgraded, &mut stream).await {
-                    debug!("CONNECT tunnel closed: {e}");
+                if let Err(e) = run_mitm(upgraded, upstream, domain, zone, state).await {
+                    debug!("mitm error: {e}");
                 }
             }
             Err(e) => warn!("upgrade error: {e}"),
@@ -119,8 +133,156 @@ async fn handle_connect(req: Request<Incoming>, zone: Zone) -> Result<Response<B
         .unwrap())
 }
 
+/// Perform TLS MITM on an upgraded CONNECT tunnel and proxy the inner HTTP/1.1 traffic.
+///
+/// - Accepts TLS from the client using a forged leaf cert (client must trust our CA).
+/// - Connects TLS to the real upstream, verifying its certificate against system roots.
+/// - Runs an HTTP/1.1 proxy loop on the decrypted client stream, applying zone
+///   enforcement (method restriction, header stripping, secret injection) to each request.
+async fn run_mitm(
+    upgraded: hyper::upgrade::Upgraded,
+    upstream: TcpStream,
+    domain: String,
+    zone: Zone,
+    state: ProxyState,
+) -> Result<(), ProxyError> {
+    // ── TLS leg 1: accept from client with a forged leaf cert ──────────────
+    let server_cfg = server_config_for_domain(&state.ca, &domain)?;
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let client_tls = acceptor
+        .accept(TokioIo::new(upgraded))
+        .await
+        .map_err(|e| ProxyError::Hyper(format!("tls accept: {e}")))?;
+
+    // ── TLS leg 2: connect to real upstream, verify its cert ───────────────
+    let server_name = ServerName::try_from(domain.as_str())
+        .map_err(|_| ProxyError::Hyper(format!("invalid server name: {domain}")))?
+        .to_owned();
+    let connector = TlsConnector::from(state.client_cfg.clone());
+    let upstream_tls = connector
+        .connect(server_name, upstream)
+        .await
+        .map_err(|e| ProxyError::Hyper(format!("tls connect upstream: {e}")))?;
+
+    // ── HTTP/1.1 client connection to upstream ─────────────────────────────
+    let (sender, conn) =
+        hyper::client::conn::http1::handshake(TokioIo::new(upstream_tls))
+            .await
+            .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+    tokio::spawn(async move {
+        if let Err(e) = conn.await {
+            debug!("mitm upstream connection closed: {e}");
+        }
+    });
+    // Wrap in Mutex so the service_fn (Fn, called sequentially for HTTP/1.1)
+    // can share the sender across multiple pipelined requests.
+    let sender = Arc::new(Mutex::new(sender));
+
+    // ── Inner HTTP/1.1 server on the decrypted client stream ───────────────
+    hyper::server::conn::http1::Builder::new()
+        .serve_connection(
+            TokioIo::new(client_tls),
+            service_fn(move |mut req: Request<Incoming>| {
+                let domain = domain.clone();
+                let vault = state.vault.clone();
+                let sender = sender.clone();
+                async move {
+                    // Zone 2: only GET and HEAD allowed inside the tunnel.
+                    if zone == Zone::Zone2
+                        && req.method() != Method::GET
+                        && req.method() != Method::HEAD
+                    {
+                        warn!(
+                            host = domain,
+                            method = %req.method(),
+                            "MITM Zone2 non-GET/HEAD blocked"
+                        );
+                        return Ok::<Response<BoxBody>, ProxyError>(error_response(
+                            StatusCode::METHOD_NOT_ALLOWED,
+                            "Zone 2: only GET and HEAD are allowed",
+                        ));
+                    }
+
+                    // Strip hop-by-hop headers and Zone 2 sensitive headers.
+                    {
+                        let headers = req.headers_mut();
+                        for name in &[
+                            "proxy-connection",
+                            "proxy-authorization",
+                            "te",
+                            "trailers",
+                            "transfer-encoding",
+                            "upgrade",
+                        ] {
+                            headers.remove(*name);
+                        }
+                        if zone == Zone::Zone2 {
+                            for name in STRIP_ZONE2 {
+                                headers.remove(*name);
+                            }
+                        }
+                    }
+
+                    // Secret injection (Zone 1) / auth-header stripping (Zone 2).
+                    vault.inject_into_request(&mut req, zone);
+
+                    // Collect request body and forward to upstream.
+                    let (parts, body) = req.into_parts();
+                    let body_bytes = body
+                        .collect()
+                        .await
+                        .map_err(|e| ProxyError::Hyper(e.to_string()))?
+                        .to_bytes();
+                    let upstream_req = Request::from_parts(parts, Full::new(body_bytes));
+
+                    let mut sender = sender.lock().await;
+                    let upstream_resp = sender
+                        .send_request(upstream_req)
+                        .await
+                        .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+
+                    // Collect response body, capping Zone 2 responses.
+                    let (parts, body) = upstream_resp.into_parts();
+                    let resp_bytes = if zone == Zone::Zone2 {
+                        let collected = body
+                            .collect()
+                            .await
+                            .map_err(|e| ProxyError::Hyper(e.to_string()))?
+                            .to_bytes();
+                        if collected.len() > ZONE2_MAX_BYTES {
+                            warn!(
+                                "MITM Zone2 response too large ({} bytes), truncating",
+                                collected.len()
+                            );
+                            collected.slice(..ZONE2_MAX_BYTES)
+                        } else {
+                            collected
+                        }
+                    } else {
+                        body.collect()
+                            .await
+                            .map_err(|e| ProxyError::Hyper(e.to_string()))?
+                            .to_bytes()
+                    };
+
+                    Ok(Response::from_parts(
+                        parts,
+                        Full::new(resp_bytes).map_err(|n| match n {}).boxed(),
+                    ))
+                }
+            }),
+        )
+        .await
+        .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+
+    Ok(())
+}
+
 /// Handle a plain (non-CONNECT) HTTP proxy request.
-async fn handle_plain_http(mut req: Request<Incoming>, zone: Zone) -> Result<Response<BoxBody>, ProxyError> {
+async fn handle_plain_http(
+    mut req: Request<Incoming>,
+    zone: Zone,
+) -> Result<Response<BoxBody>, ProxyError> {
     let uri = req.uri().clone();
 
     // Build "host:port" for upstream connection; default to port 80 for HTTP.
@@ -131,9 +293,14 @@ async fn handle_plain_http(mut req: Request<Incoming>, zone: Zone) -> Result<Res
     // Strip hop-by-hop headers and additional Zone 2 sensitive headers.
     {
         let headers = req.headers_mut();
-        for name in &["proxy-connection", "proxy-authorization", "te", "trailers",
-                       "transfer-encoding", "upgrade"]
-        {
+        for name in &[
+            "proxy-connection",
+            "proxy-authorization",
+            "te",
+            "trailers",
+            "transfer-encoding",
+            "upgrade",
+        ] {
             headers.remove(*name);
         }
         if zone == Zone::Zone2 {
@@ -269,6 +436,8 @@ pub async fn run_proxy(
     let state = ProxyState {
         classifier: Arc::new(classifier),
         vault: Arc::new(SecretVault::default()),
+        ca: Arc::new(CaConfig::generate()?),
+        client_cfg: client_config()?,
     };
     accept_loop(listener, state);
     Ok(addr)
@@ -280,10 +449,12 @@ pub fn serve_on_listener(
     listener: TcpListener,
     classifier: ZoneClassifier,
     vault: Arc<SecretVault>,
+    ca: Arc<CaConfig>,
 ) {
+    let client_cfg = client_config().expect("TLS client config failed");
     let addr = listener.local_addr().unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
     info!("proxy serving on {addr}");
-    let state = ProxyState { classifier: Arc::new(classifier), vault };
+    let state = ProxyState { classifier: Arc::new(classifier), vault, ca, client_cfg };
     accept_loop(listener, state);
 }
 
@@ -350,13 +521,13 @@ mod tests {
     async fn serve_on_listener_works() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        // Bind a std socket, convert to tokio, call serve_on_listener.
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         std_listener.set_nonblocking(true).unwrap();
         let addr = std_listener.local_addr().unwrap();
         let listener = TcpListener::from_std(std_listener).unwrap();
 
-        serve_on_listener(listener, classifier(&[]), Arc::new(SecretVault::default()));
+        let ca = Arc::new(CaConfig::generate().unwrap());
+        serve_on_listener(listener, classifier(&[]), Arc::new(SecretVault::default()), ca);
 
         let mut conn = TcpStream::connect(addr).await.unwrap();
         conn.write_all(
