@@ -17,7 +17,8 @@ pub fn install_crypto_provider() {
 }
 
 /// Build a `rustls::ServerConfig` that presents a per-domain leaf cert signed by `ca`.
-/// Advertises only HTTP/1.1 via ALPN (HTTP/2 requires a separate codec path).
+/// Advertises H2 and HTTP/1.1 via ALPN — the client's negotiated choice determines
+/// which protocol the inner MITM loop uses.
 pub fn server_config_for_domain(
     ca: &CaConfig,
     domain: &str,
@@ -29,7 +30,7 @@ pub fn server_config_for_domain(
         .with_no_client_auth()
         .with_single_cert(vec![leaf.cert_der], key_der)
         .map_err(|e| ProxyError::Hyper(format!("tls server config: {e}")))?;
-    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(cfg))
 }
 
@@ -49,9 +50,10 @@ pub fn client_config() -> Result<Arc<ClientConfig>, ProxyError> {
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
     }
-    let config = ClientConfig::builder()
+    let mut config = ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
 

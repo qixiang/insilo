@@ -7,7 +7,7 @@ use hyper::{
     body::Incoming,
     service::service_fn,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::{ClientConfig, pki_types::ServerName};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -133,12 +133,47 @@ async fn handle_connect(
         .unwrap())
 }
 
-/// Perform TLS MITM on an upgraded CONNECT tunnel and proxy the inner HTTP/1.1 traffic.
+/// Upstream sender for the inner MITM proxy loop.
+///
+/// - `H1`: sequential (one outstanding request per connection); wrapped in `Arc<Mutex>` so
+///   the service closure (an `Fn`, called multiple times for pipelined requests) can share
+///   the sender across calls.
+/// - `H2`: multiplexed; `SendRequest` is `Clone`, so each request clones a handle cheaply —
+///   multiple concurrent requests share the same underlying H2 connection.
+#[derive(Clone)]
+enum MitmSender {
+    H1(Arc<Mutex<hyper::client::conn::http1::SendRequest<Full<Bytes>>>>),
+    H2(hyper::client::conn::http2::SendRequest<Full<Bytes>>),
+}
+
+impl MitmSender {
+    async fn send_request(
+        &mut self,
+        req: Request<Full<Bytes>>,
+    ) -> Result<Response<Incoming>, ProxyError> {
+        match self {
+            MitmSender::H1(s) => s
+                .lock()
+                .await
+                .send_request(req)
+                .await
+                .map_err(|e| ProxyError::Hyper(e.to_string())),
+            MitmSender::H2(s) => s
+                .send_request(req)
+                .await
+                .map_err(|e| ProxyError::Hyper(e.to_string())),
+        }
+    }
+}
+
+/// Perform TLS MITM on an upgraded CONNECT tunnel and proxy the inner HTTP traffic.
 ///
 /// - Accepts TLS from the client using a forged leaf cert (client must trust our CA).
+///   Advertises both H2 and HTTP/1.1 via ALPN; the client's choice drives the inner server.
 /// - Connects TLS to the real upstream, verifying its certificate against system roots.
-/// - Runs an HTTP/1.1 proxy loop on the decrypted client stream, applying zone
-///   enforcement (method restriction, header stripping, secret injection) to each request.
+///   Negotiates H2 if upstream supports it, falls back to HTTP/1.1.
+/// - Applies zone enforcement (method restriction, header stripping, secret injection)
+///   uniformly to each inner request, regardless of HTTP version on either leg.
 async fn run_mitm(
     upgraded: hyper::upgrade::Upgraded,
     upstream: TcpStream,
@@ -153,6 +188,7 @@ async fn run_mitm(
         .accept(TokioIo::new(upgraded))
         .await
         .map_err(|e| ProxyError::Hyper(format!("tls accept: {e}")))?;
+    let client_is_h2 = client_tls.get_ref().1.alpn_protocol() == Some(b"h2");
 
     // ── TLS leg 2: connect to real upstream, verify its cert ───────────────
     let server_name = ServerName::try_from(domain.as_str())
@@ -163,117 +199,147 @@ async fn run_mitm(
         .connect(server_name, upstream)
         .await
         .map_err(|e| ProxyError::Hyper(format!("tls connect upstream: {e}")))?;
+    let upstream_is_h2 = upstream_tls.get_ref().1.alpn_protocol() == Some(b"h2");
 
-    // ── HTTP/1.1 client connection to upstream ─────────────────────────────
-    let (sender, conn) =
-        hyper::client::conn::http1::handshake(TokioIo::new(upstream_tls))
-            .await
-            .map_err(|e| ProxyError::Hyper(e.to_string()))?;
-    tokio::spawn(async move {
-        if let Err(e) = conn.await {
-            debug!("mitm upstream connection closed: {e}");
+    debug!(domain, client_is_h2, upstream_is_h2, "MITM TLS negotiated");
+
+    // ── Build upstream sender (H2 if upstream supports it, H1 otherwise) ───
+    let sender: MitmSender = if upstream_is_h2 {
+        let (sender, conn) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(upstream_tls))
+                .await
+                .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+        tokio::spawn(async move {
+            if let Err(e) = conn.await {
+                debug!("mitm h2 upstream connection closed: {e}");
+            }
+        });
+        MitmSender::H2(sender)
+    } else {
+        let (sender, conn) =
+            hyper::client::conn::http1::handshake(TokioIo::new(upstream_tls))
+                .await
+                .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+        tokio::spawn(async move {
+            if let Err(e) = conn.await {
+                debug!("mitm h1 upstream connection closed: {e}");
+            }
+        });
+        MitmSender::H1(Arc::new(Mutex::new(sender)))
+    };
+
+    // ── Inner proxy service: zone enforcement + upstream forwarding ────────
+    //
+    // `zone` and `upstream_is_h2` are Copy; `domain`/`vault`/`sender` are cloned
+    // per-request so the closure stays `Fn` (required for concurrent H2 requests).
+    let svc = service_fn(move |mut req: Request<Incoming>| {
+        let domain = domain.clone();
+        let vault = state.vault.clone();
+        let mut sender = sender.clone();
+        async move {
+            // Zone 2: only GET and HEAD allowed inside the tunnel.
+            if zone == Zone::Zone2
+                && req.method() != Method::GET
+                && req.method() != Method::HEAD
+            {
+                warn!(
+                    host = domain,
+                    method = %req.method(),
+                    "MITM Zone2 non-GET/HEAD blocked"
+                );
+                return Ok::<Response<BoxBody>, ProxyError>(error_response(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "Zone 2: only GET and HEAD are allowed",
+                ));
+            }
+
+            // Strip hop-by-hop headers and Zone 2 sensitive headers.
+            {
+                let headers = req.headers_mut();
+                for name in &[
+                    "proxy-connection",
+                    "proxy-authorization",
+                    "te",
+                    "trailers",
+                    "transfer-encoding",
+                    "upgrade",
+                ] {
+                    headers.remove(*name);
+                }
+                if zone == Zone::Zone2 {
+                    for name in STRIP_ZONE2 {
+                        headers.remove(*name);
+                    }
+                }
+            }
+
+            // Secret injection (Zone 1) / auth-header stripping (Zone 2).
+            vault.inject_into_request(&mut req, zone);
+
+            // Collect request body and fix up URI for the upstream protocol.
+            let (mut parts, body) = req.into_parts();
+            let body_bytes = body
+                .collect()
+                .await
+                .map_err(|e| ProxyError::Hyper(e.to_string()))?
+                .to_bytes();
+            let path = parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
+            parts.uri = if upstream_is_h2 {
+                // H2 client needs absolute-form URI so hyper derives :scheme/:authority.
+                format!("https://{domain}{path}")
+                    .parse()
+                    .unwrap_or_else(|_| "/".parse().unwrap())
+            } else {
+                // H1 client needs origin-form URI (path only; Host header carries authority).
+                path.parse().unwrap_or_else(|_| "/".parse().unwrap())
+            };
+            let upstream_req = Request::from_parts(parts, Full::new(body_bytes));
+
+            let upstream_resp = sender.send_request(upstream_req).await?;
+
+            // Collect response body, capping Zone 2 responses.
+            let (parts, body) = upstream_resp.into_parts();
+            let resp_bytes = if zone == Zone::Zone2 {
+                let collected = body
+                    .collect()
+                    .await
+                    .map_err(|e| ProxyError::Hyper(e.to_string()))?
+                    .to_bytes();
+                if collected.len() > ZONE2_MAX_BYTES {
+                    warn!(
+                        "MITM Zone2 response too large ({} bytes), truncating",
+                        collected.len()
+                    );
+                    collected.slice(..ZONE2_MAX_BYTES)
+                } else {
+                    collected
+                }
+            } else {
+                body.collect()
+                    .await
+                    .map_err(|e| ProxyError::Hyper(e.to_string()))?
+                    .to_bytes()
+            };
+
+            Ok(Response::from_parts(
+                parts,
+                Full::new(resp_bytes).map_err(|n| match n {}).boxed(),
+            ))
         }
     });
-    // Wrap in Mutex so the service_fn (Fn, called sequentially for HTTP/1.1)
-    // can share the sender across multiple pipelined requests.
-    let sender = Arc::new(Mutex::new(sender));
 
-    // ── Inner HTTP/1.1 server on the decrypted client stream ───────────────
-    hyper::server::conn::http1::Builder::new()
-        .serve_connection(
-            TokioIo::new(client_tls),
-            service_fn(move |mut req: Request<Incoming>| {
-                let domain = domain.clone();
-                let vault = state.vault.clone();
-                let sender = sender.clone();
-                async move {
-                    // Zone 2: only GET and HEAD allowed inside the tunnel.
-                    if zone == Zone::Zone2
-                        && req.method() != Method::GET
-                        && req.method() != Method::HEAD
-                    {
-                        warn!(
-                            host = domain,
-                            method = %req.method(),
-                            "MITM Zone2 non-GET/HEAD blocked"
-                        );
-                        return Ok::<Response<BoxBody>, ProxyError>(error_response(
-                            StatusCode::METHOD_NOT_ALLOWED,
-                            "Zone 2: only GET and HEAD are allowed",
-                        ));
-                    }
-
-                    // Strip hop-by-hop headers and Zone 2 sensitive headers.
-                    {
-                        let headers = req.headers_mut();
-                        for name in &[
-                            "proxy-connection",
-                            "proxy-authorization",
-                            "te",
-                            "trailers",
-                            "transfer-encoding",
-                            "upgrade",
-                        ] {
-                            headers.remove(*name);
-                        }
-                        if zone == Zone::Zone2 {
-                            for name in STRIP_ZONE2 {
-                                headers.remove(*name);
-                            }
-                        }
-                    }
-
-                    // Secret injection (Zone 1) / auth-header stripping (Zone 2).
-                    vault.inject_into_request(&mut req, zone);
-
-                    // Collect request body and forward to upstream.
-                    let (parts, body) = req.into_parts();
-                    let body_bytes = body
-                        .collect()
-                        .await
-                        .map_err(|e| ProxyError::Hyper(e.to_string()))?
-                        .to_bytes();
-                    let upstream_req = Request::from_parts(parts, Full::new(body_bytes));
-
-                    let mut sender = sender.lock().await;
-                    let upstream_resp = sender
-                        .send_request(upstream_req)
-                        .await
-                        .map_err(|e| ProxyError::Hyper(e.to_string()))?;
-
-                    // Collect response body, capping Zone 2 responses.
-                    let (parts, body) = upstream_resp.into_parts();
-                    let resp_bytes = if zone == Zone::Zone2 {
-                        let collected = body
-                            .collect()
-                            .await
-                            .map_err(|e| ProxyError::Hyper(e.to_string()))?
-                            .to_bytes();
-                        if collected.len() > ZONE2_MAX_BYTES {
-                            warn!(
-                                "MITM Zone2 response too large ({} bytes), truncating",
-                                collected.len()
-                            );
-                            collected.slice(..ZONE2_MAX_BYTES)
-                        } else {
-                            collected
-                        }
-                    } else {
-                        body.collect()
-                            .await
-                            .map_err(|e| ProxyError::Hyper(e.to_string()))?
-                            .to_bytes()
-                    };
-
-                    Ok(Response::from_parts(
-                        parts,
-                        Full::new(resp_bytes).map_err(|n| match n {}).boxed(),
-                    ))
-                }
-            }),
-        )
-        .await
-        .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+    // ── Serve inner connection using the protocol the client negotiated ─────
+    if client_is_h2 {
+        hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+            .serve_connection(TokioIo::new(client_tls), svc)
+            .await
+            .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+    } else {
+        hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(client_tls), svc)
+            .await
+            .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+    }
 
     Ok(())
 }
