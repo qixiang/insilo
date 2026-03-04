@@ -50,6 +50,10 @@ fn find_gate_binary() -> anyhow::Result<PathBuf> {
 struct McpJsonGuard {
     /// `Some(path)` if we created the file and must delete it on drop.
     created: Option<PathBuf>,
+    /// Path to the gate JSONL audit log (for session summary).
+    log_path: PathBuf,
+    /// Byte offset at session start — only entries after this are from this session.
+    log_start_offset: u64,
 }
 
 impl McpJsonGuard {
@@ -64,6 +68,9 @@ impl McpJsonGuard {
         let path = workspace_canon.join(".mcp.json");
         let log_path = workspace_canon.join("insilo-gate.jsonl");
 
+        // Record current log size so we can read only this session's entries later.
+        let log_start_offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+
         if path.exists() {
             let content = std::fs::read_to_string(&path).unwrap_or_default();
             if !content.contains("insilo-gate") {
@@ -73,7 +80,7 @@ impl McpJsonGuard {
                     gate_binary.display()
                 );
             }
-            return Ok(Self { created: None });
+            return Ok(Self { created: None, log_path, log_start_offset });
         }
 
         // Build the env block for the MCP server entry.
@@ -110,7 +117,27 @@ impl McpJsonGuard {
         let json_str = serde_json::to_string_pretty(&mcp)?;
         std::fs::write(&path, format!("{json_str}\n"))?;
         info!(path = %path.display(), log = %log_path.display(), "gate: wrote .mcp.json");
-        Ok(Self { created: Some(path) })
+        Ok(Self { created: Some(path), log_path, log_start_offset })
+    }
+
+    /// Print a one-line gate session summary to stderr.
+    ///
+    /// Reads only the log entries written *during this session* (i.e. after the
+    /// byte offset captured at setup time) so previous sessions don't inflate the
+    /// counts.
+    fn print_session_summary(&self) {
+        let Some((total, approved, auto_count)) =
+            session_counts(&self.log_path, self.log_start_offset)
+        else {
+            return;
+        };
+        let denied = total - approved;
+        let auto_str =
+            if auto_count > 0 { format!(" ({auto_count} auto)") } else { String::new() };
+        eprintln!(
+            "Gate session:  {} requests · {} approved{} · {} denied",
+            total, approved, auto_str, denied
+        );
     }
 }
 
@@ -122,6 +149,34 @@ impl Drop for McpJsonGuard {
             }
         }
     }
+}
+
+/// Read gate log entries written after `start_offset` bytes and count them.
+///
+/// Returns `Some((total, approved, auto_approved))` or `None` if the log is
+/// absent, unreadable, or contains no entries past the given offset.
+fn session_counts(log_path: &std::path::Path, start_offset: u64) -> Option<(usize, usize, usize)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut f = std::fs::File::open(log_path).ok()?;
+    f.seek(SeekFrom::Start(start_offset)).ok()?;
+    let mut buf = String::new();
+    f.read_to_string(&mut buf).ok()?;
+
+    let entries: Vec<serde_json::Value> = buf
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+
+    if entries.is_empty() {
+        return None;
+    }
+
+    let total = entries.len();
+    let approved = entries.iter().filter(|e| e["decision"] == "approved").count();
+    let auto_count = entries.iter().filter(|e| e["auto"].as_bool() == Some(true)).count();
+    Some((total, approved, auto_count))
 }
 
 use crate::{cli::RunArgs, config::Config};
@@ -249,7 +304,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let workspace = cfg.sandbox.workspace.clone();
     let seccomp_enabled = cfg.security.seccomp;
 
-    if namespace_enabled {
+    let exit_code = if namespace_enabled {
         run_with_namespace(
             cmd,
             cfg.security.seccomp,
@@ -265,7 +320,14 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         )
     } else {
         run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file)
+    };
+
+    // Print gate session summary after the agent exits.
+    if let Some(guard) = &_mcp_guard {
+        guard.print_session_summary();
     }
+
+    exit_code
 }
 
 // ── Default: Command::spawn() + pre_exec (Landlock + seccomp, no namespace) ─
@@ -497,5 +559,70 @@ fn run_with_namespace(
             drop(ca_file);
             Ok(exit_code)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_log(path: &std::path::Path, entries: &[serde_json::Value]) {
+        let mut f = std::fs::File::create(path).unwrap();
+        for e in entries {
+            writeln!(f, "{}", serde_json::to_string(e).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn session_counts_empty_log_returns_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("gate.jsonl");
+        std::fs::write(&log, "").unwrap();
+        assert!(session_counts(&log, 0).is_none());
+    }
+
+    #[test]
+    fn session_counts_full_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("gate.jsonl");
+        write_log(&log, &[
+            serde_json::json!({"ts":1,"action":"bash","details":"ls","decision":"approved","wait_ms":10}),
+            serde_json::json!({"ts":2,"action":"bash","details":"rm -rf /","decision":"denied","wait_ms":5000}),
+            serde_json::json!({"ts":3,"action":"read_file","details":"/ws/main.rs","decision":"approved","wait_ms":0,"auto":true}),
+        ]);
+        let (total, approved, auto_count) = session_counts(&log, 0).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(approved, 2);
+        assert_eq!(auto_count, 1);
+    }
+
+    #[test]
+    fn session_counts_respects_start_offset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("gate.jsonl");
+
+        // Write a "previous session" entry.
+        let prev = serde_json::json!({"ts":1,"action":"bash","details":"old","decision":"denied","wait_ms":0});
+        let prev_line = serde_json::to_string(&prev).unwrap() + "\n";
+        std::fs::write(&log, &prev_line).unwrap();
+        let offset = prev_line.len() as u64; // session starts here
+
+        // Append the "current session" entries.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        writeln!(f, "{}", serde_json::to_string(&serde_json::json!({"ts":2,"action":"bash","details":"ls","decision":"approved","wait_ms":50})).unwrap()).unwrap();
+        writeln!(f, "{}", serde_json::to_string(&serde_json::json!({"ts":3,"action":"read_file","details":"/f","decision":"approved","wait_ms":0,"auto":true})).unwrap()).unwrap();
+        drop(f);
+
+        let (total, approved, auto_count) = session_counts(&log, offset).unwrap();
+        assert_eq!(total, 2, "only current-session entries");
+        assert_eq!(approved, 2);
+        assert_eq!(auto_count, 1);
+    }
+
+    #[test]
+    fn session_counts_missing_file_returns_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(session_counts(&tmp.path().join("no_such.jsonl"), 0).is_none());
     }
 }
