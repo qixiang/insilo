@@ -123,6 +123,34 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Patterns with glob metacharacters must be valid glob syntax.
+    for (i, rule) in cfg.gate.auto_approve.iter().enumerate() {
+        if let Some(pat) = &rule.pattern {
+            if has_glob_chars(pat) && glob::Pattern::new(pat).is_err() {
+                issues.push(Issue {
+                    severity: Severity::Error,
+                    message: format!(
+                        "gate.auto_approve[{i}].pattern {:?} is not a valid glob pattern",
+                        pat
+                    ),
+                });
+            }
+        }
+    }
+    for (i, rule) in cfg.gate.auto_deny.iter().enumerate() {
+        if let Some(pat) = &rule.pattern {
+            if has_glob_chars(pat) && glob::Pattern::new(pat).is_err() {
+                issues.push(Issue {
+                    severity: Severity::Error,
+                    message: format!(
+                        "gate.auto_deny[{i}].pattern {:?} is not a valid glob pattern",
+                        pat
+                    ),
+                });
+            }
+        }
+    }
+
     // Rules that appear in both approve and deny lists (approve wins, probably unintentional).
     for approve in &cfg.gate.auto_approve {
         for deny in &cfg.gate.auto_deny {
@@ -210,6 +238,11 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     }
 
     issues
+}
+
+/// Return true if `s` contains any glob metacharacter (`*`, `?`, `[`).
+fn has_glob_chars(s: &str) -> bool {
+    s.contains(['*', '?', '['])
 }
 
 /// Check for `insilo-gate` alongside the current binary and on PATH.
@@ -405,5 +438,37 @@ mod tests {
         ];
         let issues = collect_issues(&cfg);
         assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("duplicate host")));
+    }
+
+    #[test]
+    fn valid_glob_pattern_in_auto_approve_is_ok() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "read_file".into(), pattern: Some("/home/**/*.rs".into()) }];
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("auto_approve") && i.message.contains("pattern")));
+    }
+
+    #[test]
+    fn invalid_glob_pattern_in_auto_approve_is_error() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "read_file".into(), pattern: Some("[invalid".into()) }];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("auto_approve") && i.message.contains("pattern")));
+    }
+
+    #[test]
+    fn invalid_glob_pattern_in_auto_deny_is_error() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_deny = vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("[bad".into()) }];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("auto_deny") && i.message.contains("pattern")));
+    }
+
+    #[test]
+    fn plain_substring_pattern_no_glob_chars_is_ok() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("ls /tmp".into()) }];
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("pattern")));
     }
 }
