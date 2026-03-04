@@ -41,6 +41,16 @@ pub struct NetworkSection {
     pub zone2_enabled: bool,
     /// Zone 1 hostnames (full access + secret injection).
     pub allow_hosts: Vec<String>,
+    /// Maximum number of Zone 2 requests allowed per session.
+    /// Requests beyond this limit receive 429 Too Many Requests.
+    /// `None` (the default) imposes no limit.
+    #[serde(default)]
+    pub zone2_max_requests: Option<u64>,
+    /// Maximum cumulative Zone 2 response bytes allowed per session.
+    /// Once this threshold is exceeded, further Zone 2 requests receive 429.
+    /// `None` (the default) imposes no limit.
+    #[serde(default)]
+    pub zone2_max_bytes: Option<u64>,
 }
 
 impl Default for NetworkSection {
@@ -48,6 +58,8 @@ impl Default for NetworkSection {
         Self {
             zone2_enabled: true,
             allow_hosts: Vec::new(),
+            zone2_max_requests: None,
+            zone2_max_bytes: None,
         }
     }
 }

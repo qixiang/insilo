@@ -6,6 +6,7 @@ use std::{
 };
 
 use insilo_proxy::{
+    Zone2Limiter,
     access_log::AccessLog,
     ca::CaConfig,
     dns::{DnsFilter, serve_on_socket},
@@ -341,6 +342,17 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let proxy_log_path = workspace.join("insilo-proxy.jsonl");
     let proxy_log_start = std::fs::metadata(&proxy_log_path).map(|m| m.len()).unwrap_or(0);
 
+    // Zone 2 session rate limiter (None when both limits are unset).
+    let zone2_limiter: Option<Arc<Zone2Limiter>> =
+        if cfg.network.zone2_max_requests.is_some() || cfg.network.zone2_max_bytes.is_some() {
+            Some(Arc::new(Zone2Limiter::new(
+                cfg.network.zone2_max_requests,
+                cfg.network.zone2_max_bytes,
+            )))
+        } else {
+            None
+        };
+
     let exit_code = if namespace_enabled {
         run_with_namespace(
             cmd,
@@ -354,9 +366,10 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             ca.clone(),
             extra_ro_paths,
             ca_file,
+            zone2_limiter,
         )
     } else {
-        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file)
+        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file, zone2_limiter)
     };
 
     // Print gate session summary after the agent exits.
@@ -458,7 +471,19 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16) {
 
     // Zone 2 — GET/HEAD only public web.
     if cfg.network.zone2_enabled {
-        let _ = writeln!(err, "  {cyn}zone 2{rst}     {on}  {dim}(GET/HEAD only, auth stripped){rst}");
+        let mut z2_extras: Vec<String> = Vec::new();
+        if let Some(n) = cfg.network.zone2_max_requests {
+            z2_extras.push(format!("max {n} requests"));
+        }
+        if let Some(b) = cfg.network.zone2_max_bytes {
+            z2_extras.push(format!("max {} bytes", b));
+        }
+        let z2_extra = if z2_extras.is_empty() {
+            String::new()
+        } else {
+            format!("  {dim}({}){rst}", z2_extras.join(", "))
+        };
+        let _ = writeln!(err, "  {cyn}zone 2{rst}     {on}  {dim}(GET/HEAD only, auth stripped){rst}{z2_extra}");
     } else {
         let _ = writeln!(err, "  {cyn}zone 2{rst}     {off}");
     }
@@ -510,6 +535,7 @@ fn run_default(
     ca: Arc<CaConfig>,
     extra_ro_paths: Vec<PathBuf>,
     ca_file: NamedTempFile,
+    zone2_limiter: Option<Arc<Zone2Limiter>>,
 ) -> anyhow::Result<i32> {
     let mut ll_cfg = LandlockConfig::new(&workspace);
     ll_cfg.read_only_paths.extend(extra_ro_paths);
@@ -541,7 +567,7 @@ fn run_default(
         let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
         let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-        serve_on_listener(proxy_listener, classifier.clone(), vault, ca, access_log);
+        serve_on_listener(proxy_listener, classifier.clone(), vault, ca, access_log, zone2_limiter.clone());
         serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
         let mut child = child;
@@ -577,6 +603,7 @@ fn run_with_namespace(
     ca: Arc<CaConfig>,
     extra_ro_paths: Vec<PathBuf>,
     ca_file: NamedTempFile,
+    zone2_limiter: Option<Arc<Zone2Limiter>>,
 ) -> anyhow::Result<i32> {
     use nix::unistd::{ForkResult, fork};
 
@@ -705,7 +732,7 @@ fn run_with_namespace(
                 let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
                 let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-                serve_on_listener(proxy_listener, classifier.clone(), vault, ca, access_log);
+                serve_on_listener(proxy_listener, classifier.clone(), vault, ca, access_log, zone2_limiter.clone());
                 serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
                 // Wait for the child without blocking the async runtime.
@@ -874,6 +901,8 @@ mod tests {
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
+                zone2_max_requests: None,
+                zone2_max_bytes: None,
             },
             secrets: Default::default(),
             security: SecuritySection { seccomp, network_namespace: namespace, drop_capabilities: vec![] },
@@ -904,7 +933,7 @@ mod tests {
         use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
         let cfg = Config {
             sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp") },
-            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()] },
+            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: Default::default(),
             security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
             gate: GateSection {

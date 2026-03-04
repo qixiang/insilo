@@ -4,6 +4,9 @@ workspace = "."
 [network]
 zone2_enabled = true
 allow_hosts = []
+# Per-session Zone 2 limits.  The agent receives 429 once either threshold is crossed.
+# zone2_max_requests = 200        # max number of Zone 2 HTTP requests per session
+# zone2_max_bytes = 52428800      # max cumulative response bytes (default: 50 MB shown)
 
 [secrets]
 # ANTHROPIC_API_KEY = "sk-ant-..."

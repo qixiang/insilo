@@ -1,4 +1,11 @@
-use std::{net::SocketAddr, sync::Arc, time::Instant};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Full};
@@ -52,6 +59,61 @@ fn error_response(status: StatusCode, body: &'static str) -> Response<BoxBody> {
         .unwrap()
 }
 
+/// Per-session rate limiter for Zone 2 (public web) requests.
+///
+/// Tracks cumulative request count and response bytes; both counters are
+/// checked before forwarding each Zone 2 request.  Once a limit is exceeded
+/// every subsequent Zone 2 request receives 429 Too Many Requests.
+pub struct Zone2Limiter {
+    max_requests: Option<u64>,
+    max_bytes: Option<u64>,
+    request_count: AtomicU64,
+    byte_count: AtomicU64,
+}
+
+impl Zone2Limiter {
+    pub fn new(max_requests: Option<u64>, max_bytes: Option<u64>) -> Self {
+        Self {
+            max_requests,
+            max_bytes,
+            request_count: AtomicU64::new(0),
+            byte_count: AtomicU64::new(0),
+        }
+    }
+
+    /// Increment the request counter and check both limits.
+    ///
+    /// Returns `Err` with a human-readable reason if this request should be
+    /// blocked, `Ok(())` if it may proceed.  The counter is incremented even
+    /// on success so that subsequent calls see the updated value.
+    fn check_and_record_request(&self) -> Result<(), &'static str> {
+        if let Some(max) = self.max_requests {
+            // fetch_add returns the value *before* the increment.
+            if self.request_count.fetch_add(1, Ordering::Relaxed) >= max {
+                return Err("Zone 2 session request limit reached");
+            }
+        }
+        if let Some(max) = self.max_bytes {
+            if self.byte_count.load(Ordering::Relaxed) >= max {
+                return Err("Zone 2 session byte limit reached");
+            }
+        }
+        Ok(())
+    }
+
+    fn record_bytes(&self, n: u64) {
+        self.byte_count.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Snapshot of current counters for display purposes.
+    pub fn counts(&self) -> (u64, u64) {
+        (
+            self.request_count.load(Ordering::Relaxed),
+            self.byte_count.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// Shared proxy state (cheaply cloned per connection).
 #[derive(Clone)]
 struct ProxyState {
@@ -60,6 +122,7 @@ struct ProxyState {
     ca: Arc<CaConfig>,
     client_cfg: Arc<ClientConfig>,
     access_log: Option<AccessLog>,
+    zone2_limiter: Option<Arc<Zone2Limiter>>,
 }
 
 /// Serve one HTTP request (CONNECT tunnel or plain proxy request).
@@ -99,10 +162,23 @@ async fn serve_request(
             ));
         }
 
+        // Zone 2 — session rate limit check.
+        if zone == Zone::Zone2 {
+            if let Some(limiter) = &state.zone2_limiter {
+                if let Err(reason) = limiter.check_and_record_request() {
+                    warn!(host, reason, "Zone2 rate limited");
+                    if let Some(log) = &state.access_log {
+                        log.write_blocked(zone, &method, &host, &path, started);
+                    }
+                    return Ok(error_response(StatusCode::TOO_MANY_REQUESTS, "Zone 2 limit reached"));
+                }
+            }
+        }
+
         // Apply secret injection (Zone 1) / auth-header stripping (Zone 2/3).
         state.vault.inject_into_request(&mut req, zone);
 
-        handle_plain_http(req, zone, state.vault.clone(), state.access_log.clone(), started).await
+        handle_plain_http(req, zone, state.vault.clone(), state.access_log.clone(), state.zone2_limiter.clone(), started).await
     }
 }
 
@@ -247,6 +323,7 @@ async fn run_mitm(
         let domain = domain.clone();
         let vault = state.vault.clone();
         let access_log = state.access_log.clone();
+        let zone2_limiter = state.zone2_limiter.clone();
         let mut sender = sender.clone();
         async move {
             let started = Instant::now();
@@ -267,6 +344,22 @@ async fn run_mitm(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Zone 2: only GET and HEAD are allowed",
                 ));
+            }
+
+            // Zone 2: session rate limit check.
+            if zone == Zone::Zone2 {
+                if let Some(limiter) = &zone2_limiter {
+                    if let Err(reason) = limiter.check_and_record_request() {
+                        warn!(host = domain, reason, "MITM Zone2 rate limited");
+                        if let Some(log) = &access_log {
+                            log.write_blocked(zone, req.method().as_str(), &domain, "/", started);
+                        }
+                        return Ok::<Response<BoxBody>, ProxyError>(error_response(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            "Zone 2 limit reached",
+                        ));
+                    }
+                }
             }
 
             // Strip hop-by-hop headers and Zone 2 sensitive headers.
@@ -363,6 +456,13 @@ async fn run_mitm(
                 );
             }
 
+            // Record Zone 2 response bytes toward session limit.
+            if zone == Zone::Zone2 {
+                if let Some(limiter) = &zone2_limiter {
+                    limiter.record_bytes(resp_bytes.len() as u64);
+                }
+            }
+
             if let Some(log) = &access_log {
                 log.write_request(zone, &method_str, &domain, &path, parts.status.as_u16(), resp_bytes.len(), started);
             }
@@ -396,6 +496,7 @@ async fn handle_plain_http(
     zone: Zone,
     vault: Arc<SecretVault>,
     access_log: Option<AccessLog>,
+    zone2_limiter: Option<Arc<Zone2Limiter>>,
     started: Instant,
 ) -> Result<Response<BoxBody>, ProxyError> {
     let uri = req.uri().clone();
@@ -498,6 +599,13 @@ async fn handle_plain_http(
         info!(host, status = %resp_parts.status, bytes = body_bytes.len(), "Zone1 response");
     }
 
+    // Record Zone 2 response bytes toward session limit.
+    if zone == Zone::Zone2 {
+        if let Some(limiter) = &zone2_limiter {
+            limiter.record_bytes(body_bytes.len() as u64);
+        }
+    }
+
     if let Some(log) = &access_log {
         log.write_request(zone, &method_str, host, path, resp_parts.status.as_u16(), body_bytes.len(), started);
     }
@@ -578,6 +686,7 @@ pub async fn run_proxy(
         ca: Arc::new(CaConfig::generate()?),
         client_cfg: client_config()?,
         access_log: None,
+        zone2_limiter: None,
     };
     accept_loop(listener, state);
     Ok(addr)
@@ -591,11 +700,12 @@ pub fn serve_on_listener(
     vault: Arc<SecretVault>,
     ca: Arc<CaConfig>,
     access_log: Option<AccessLog>,
+    zone2_limiter: Option<Arc<Zone2Limiter>>,
 ) {
     let client_cfg = client_config().expect("TLS client config failed");
     let addr = listener.local_addr().unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
     info!("proxy serving on {addr}");
-    let state = ProxyState { classifier: Arc::new(classifier), vault, ca, client_cfg, access_log };
+    let state = ProxyState { classifier: Arc::new(classifier), vault, ca, client_cfg, access_log, zone2_limiter };
     accept_loop(listener, state);
 }
 
@@ -700,7 +810,7 @@ mod tests {
         let listener = TcpListener::from_std(std_listener).unwrap();
 
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(listener, classifier(&[]), Arc::new(SecretVault::default()), ca, None);
+        serve_on_listener(listener, classifier(&[]), Arc::new(SecretVault::default()), ca, None, None);
 
         let mut conn = TcpStream::connect(addr).await.unwrap();
         conn.write_all(
@@ -735,7 +845,7 @@ mod tests {
         std_l.set_nonblocking(true).unwrap();
         let proxy_addr = std_l.local_addr().unwrap();
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca, None);
+        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca, None, None);
 
         // Host: zone1.example.com → Zone 1; URI authority points at our echo server.
         let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
@@ -779,7 +889,7 @@ mod tests {
         std_l.set_nonblocking(true).unwrap();
         let proxy_addr = std_l.local_addr().unwrap();
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca, None);
+        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca, None, None);
 
         let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
         let req = format!(
@@ -800,6 +910,110 @@ mod tests {
         assert!(
             auth.is_none(),
             "Zone 2: Authorization header must be stripped, but upstream got: {auth:?}"
+        );
+    }
+
+    // ── Zone2Limiter unit tests ───────────────────────────────────────────────
+
+    #[test]
+    fn limiter_no_limits_always_allows() {
+        let lim = Zone2Limiter::new(None, None);
+        for _ in 0..100 {
+            assert!(lim.check_and_record_request().is_ok());
+        }
+    }
+
+    #[test]
+    fn limiter_request_count_blocks_after_max() {
+        let lim = Zone2Limiter::new(Some(3), None);
+        assert!(lim.check_and_record_request().is_ok()); // 1st
+        assert!(lim.check_and_record_request().is_ok()); // 2nd
+        assert!(lim.check_and_record_request().is_ok()); // 3rd (last allowed)
+        assert!(lim.check_and_record_request().is_err()); // 4th — blocked
+        assert!(lim.check_and_record_request().is_err()); // 5th — still blocked
+    }
+
+    #[test]
+    fn limiter_request_count_zero_blocks_immediately() {
+        let lim = Zone2Limiter::new(Some(0), None);
+        assert!(lim.check_and_record_request().is_err());
+    }
+
+    #[test]
+    fn limiter_byte_limit_blocks_after_threshold() {
+        let lim = Zone2Limiter::new(None, Some(100));
+        assert!(lim.check_and_record_request().is_ok()); // bytes = 0, allowed
+        lim.record_bytes(90);
+        assert!(lim.check_and_record_request().is_ok()); // bytes = 90, still ok
+        lim.record_bytes(20); // bytes = 110, now over limit
+        assert!(lim.check_and_record_request().is_err()); // blocked
+    }
+
+    #[test]
+    fn limiter_counts_snapshot() {
+        let lim = Zone2Limiter::new(Some(5), Some(1000));
+        lim.check_and_record_request().unwrap();
+        lim.check_and_record_request().unwrap();
+        lim.record_bytes(256);
+        let (reqs, bytes) = lim.counts();
+        assert_eq!(reqs, 2);
+        assert_eq!(bytes, 256);
+    }
+
+    #[tokio::test]
+    async fn zone2_blocked_when_request_limit_reached() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Set up a simple echo server that always responds 200.
+        let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_port = echo_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                if let Ok((mut stream, _)) = echo_listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let _ = stream.read(&mut buf).await;
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    });
+                }
+            }
+        });
+
+        // Proxy with Zone 2 request limit = 1.
+        let std_l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        std_l.set_nonblocking(true).unwrap();
+        let proxy_addr = std_l.local_addr().unwrap();
+        let ca = Arc::new(CaConfig::generate().unwrap());
+        let limiter = Arc::new(Zone2Limiter::new(Some(1), None));
+        serve_on_listener(
+            TcpListener::from_std(std_l).unwrap(),
+            classifier(&[]),           // no allow_hosts → Zone 2
+            Arc::new(SecretVault::default()),
+            ca,
+            None,
+            Some(limiter),
+        );
+
+        // First request — should get 200 from the echo server.
+        let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
+        let req = format!(
+            "GET http://127.0.0.1:{echo_port}/ HTTP/1.1\r\nHost: public.example.com\r\nConnection: close\r\n\r\n"
+        );
+        conn.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        conn.read_to_end(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf).contains("200"), "first request should succeed");
+
+        // Second request — should be rate-limited (429).
+        let mut conn2 = TcpStream::connect(proxy_addr).await.unwrap();
+        conn2.write_all(req.as_bytes()).await.unwrap();
+        let mut buf2 = Vec::new();
+        conn2.read_to_end(&mut buf2).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&buf2).contains("429"),
+            "second request should be rate-limited (429)"
         );
     }
 }

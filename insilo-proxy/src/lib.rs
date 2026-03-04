@@ -8,3 +8,5 @@ pub mod mitm;
 pub mod proxy;
 pub mod secret;
 pub mod zone;
+
+pub use proxy::Zone2Limiter;
