@@ -8,6 +8,11 @@ allow_hosts = []
 [secrets]
 # ANTHROPIC_API_KEY = "sk-ant-..."
 
+[gate]
+# When true, insilo run writes a .mcp.json in the workspace so Claude Code
+# automatically loads insilo-gate as an MCP server for human-in-the-loop approval.
+enabled = false
+
 [security]
 seccomp = true
 # Enable network namespace isolation.

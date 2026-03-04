@@ -1,4 +1,9 @@
-use std::{io::Write as _, os::unix::process::CommandExt, sync::Arc};
+use std::{
+    io::Write as _,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use insilo_proxy::{
     ca::CaConfig,
@@ -15,6 +20,77 @@ use insilo_sandbox::{
 };
 use tempfile::NamedTempFile;
 use tracing::{info, warn};
+
+// ── MCP gate helpers ──────────────────────────────────────────────────────────
+
+/// Locate the `insilo-gate` binary: check the directory of the running executable
+/// first, then fall back to PATH.
+fn find_gate_binary() -> anyhow::Result<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        let candidate = exe.parent().unwrap_or(Path::new("")).join("insilo-gate");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+        let candidate = PathBuf::from(dir).join("insilo-gate");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Err(anyhow::anyhow!(
+        "insilo-gate binary not found alongside insilo or on PATH"
+    ))
+}
+
+/// RAII guard that writes `.mcp.json` to the workspace and removes it on drop.
+///
+/// If `.mcp.json` already exists the guard is a no-op (prints a warning if
+/// `insilo-gate` is missing from the file so the user can add it manually).
+struct McpJsonGuard {
+    /// `Some(path)` if we created the file and must delete it on drop.
+    created: Option<PathBuf>,
+}
+
+impl McpJsonGuard {
+    fn setup(workspace: &Path, gate_binary: &Path) -> anyhow::Result<Self> {
+        let path = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf())
+            .join(".mcp.json");
+
+        if path.exists() {
+            let content = std::fs::read_to_string(&path).unwrap_or_default();
+            if !content.contains("insilo-gate") {
+                warn!(
+                    "gate: .mcp.json already exists but lacks an insilo-gate entry; \
+                     add it with: claude mcp add insilo-gate -- {}",
+                    gate_binary.display()
+                );
+            }
+            return Ok(Self { created: None });
+        }
+
+        // Write a minimal .mcp.json for Claude Code.
+        let binary = gate_binary.display();
+        let json = format!(
+            "{{\n  \"mcpServers\": {{\n    \"insilo-gate\": {{\n      \
+             \"command\": \"{binary}\",\n      \"args\": [],\n      \"env\": {{}}\n    \
+             }}\n  }}\n}}\n"
+        );
+        std::fs::write(&path, json)?;
+        info!(path = %path.display(), "gate: wrote .mcp.json");
+        Ok(Self { created: Some(path) })
+    }
+}
+
+impl Drop for McpJsonGuard {
+    fn drop(&mut self) {
+        if let Some(path) = &self.created {
+            if let Err(e) = std::fs::remove_file(path) {
+                warn!("gate: could not remove .mcp.json: {e}");
+            }
+        }
+    }
+}
 
 use crate::{cli::RunArgs, config::Config};
 
@@ -83,6 +159,27 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         format!("http://127.0.0.1:{proxy_port}")
     };
 
+    // ── Gate setup ──────────────────────────────────────────────────────────
+    //
+    // When enabled, locate the insilo-gate binary, write .mcp.json to the
+    // workspace (so Claude Code auto-loads the gate as an MCP server), and
+    // add the binary's parent directory to the Landlock allowlist so the
+    // sandboxed agent can exec() it.
+
+    let mut extra_ro_paths: Vec<PathBuf> = Vec::new();
+    let _mcp_guard;  // held until run_inner returns (after child exits)
+
+    if cfg.gate.enabled {
+        let gate_bin = find_gate_binary()?;
+        if let Some(parent) = gate_bin.parent() {
+            extra_ro_paths.push(parent.to_path_buf());
+        }
+        _mcp_guard = Some(McpJsonGuard::setup(&cfg.sandbox.workspace, &gate_bin)?);
+        info!(binary = %gate_bin.display(), "gate: enabled");
+    } else {
+        _mcp_guard = None;
+    }
+
     info!(
         proxy_port,
         dns_port,
@@ -90,6 +187,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         seccomp   = cfg.security.seccomp,
         zone2     = cfg.network.zone2_enabled,
         namespace = namespace_enabled,
+        gate      = cfg.gate.enabled,
         "starting sandbox"
     );
 
@@ -125,10 +223,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             classifier,
             vault,
             ca.clone(),
+            extra_ro_paths,
             ca_file,
         )
     } else {
-        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, ca_file)
+        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file)
     }
 }
 
@@ -143,13 +242,16 @@ fn run_default(
     classifier: ZoneClassifier,
     vault: Arc<SecretVault>,
     ca: Arc<CaConfig>,
+    extra_ro_paths: Vec<PathBuf>,
     ca_file: NamedTempFile,
 ) -> anyhow::Result<i32> {
+    let mut ll_cfg = LandlockConfig::new(&workspace);
+    ll_cfg.read_only_paths.extend(extra_ro_paths);
+
     // SAFETY: pre_exec runs in the child after fork(), before exec().
     // Single-threaded at this point — safe for Landlock and seccomp.
     unsafe {
         cmd.pre_exec(move || {
-            let ll_cfg = LandlockConfig::new(&workspace);
             landlock_apply(&ll_cfg)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             if seccomp_enabled {
@@ -203,6 +305,7 @@ fn run_with_namespace(
     classifier: ZoneClassifier,
     vault: Arc<SecretVault>,
     ca: Arc<CaConfig>,
+    extra_ro_paths: Vec<PathBuf>,
     ca_file: NamedTempFile,
 ) -> anyhow::Result<i32> {
     use nix::unistd::{ForkResult, fork};
@@ -265,7 +368,8 @@ fn run_with_namespace(
             }
 
             // Landlock filesystem isolation.
-            let ll_cfg = LandlockConfig::new(&workspace);
+            let mut ll_cfg = LandlockConfig::new(&workspace);
+            ll_cfg.read_only_paths.extend(extra_ro_paths);
             if let Err(e) = landlock_apply(&ll_cfg) {
                 eprintln!("insilo: landlock: {e}");
                 std::process::exit(1);

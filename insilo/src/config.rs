@@ -15,6 +15,8 @@ pub struct Config {
     pub secrets: HashMap<String, String>,
     #[serde(default)]
     pub security: SecuritySection,
+    #[serde(default)]
+    pub gate: GateSection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +84,21 @@ impl Default for SecuritySection {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateSection {
+    /// When true, `insilo run` writes a `.mcp.json` in the workspace so Claude Code
+    /// automatically loads `insilo-gate` as an MCP server.  The gate prompts the
+    /// operator to approve or deny every tool call the agent makes.
+    pub enabled: bool,
+}
+
+impl Default for GateSection {
+    fn default() -> Self {
+        Self { enabled: false }
+    }
+}
+
 impl Config {
     /// Load config from a file, falling back to built-in defaults.
     pub fn load(path: Option<&PathBuf>) -> anyhow::Result<Self> {
@@ -135,6 +152,17 @@ mod tests {
         assert!(cfg.network.allow_hosts.is_empty());
         assert!(cfg.security.seccomp);
         assert!(cfg.security.drop_capabilities.contains(&"CAP_NET_RAW".to_string()));
+        assert!(!cfg.gate.enabled);
+    }
+
+    #[test]
+    fn gate_section_round_trips() {
+        let toml_str = "[sandbox]\nworkspace = \".\"\n[gate]\nenabled = true\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert!(cfg.gate.enabled);
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert!(cfg2.gate.enabled);
     }
 
     #[test]
