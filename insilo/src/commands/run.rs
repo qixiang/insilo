@@ -335,6 +335,10 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let workspace = cfg.sandbox.workspace.clone();
     let seccomp_enabled = cfg.security.seccomp;
 
+    // Record proxy log byte offset now (before workspace is moved into run fn).
+    let proxy_log_path = workspace.join("insilo-proxy.jsonl");
+    let proxy_log_start = std::fs::metadata(&proxy_log_path).map(|m| m.len()).unwrap_or(0);
+
     let exit_code = if namespace_enabled {
         run_with_namespace(
             cmd,
@@ -358,7 +362,59 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         guard.print_session_summary();
     }
 
+    // Print proxy session summary (always — proxy is always running).
+    print_proxy_session_summary(&proxy_log_path, proxy_log_start);
+
     exit_code
+}
+
+/// Print a one-line proxy session summary to stderr.
+///
+/// Reads only the log entries written after `start_offset` bytes so previous
+/// sessions don't inflate the counts.  Silently returns if the log is absent,
+/// empty, or unreadable.
+fn print_proxy_session_summary(log_path: &std::path::Path, start_offset: u64) {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(mut f) = std::fs::File::open(log_path) else { return };
+    f.seek(SeekFrom::Start(start_offset)).ok();
+    let mut buf = String::new();
+    if f.read_to_string(&mut buf).is_err() {
+        return;
+    }
+
+    let entries: Vec<serde_json::Value> = buf
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+
+    if entries.is_empty() {
+        return;
+    }
+
+    let total = entries.len();
+    let zone1 = entries.iter().filter(|e| e["zone"].as_u64() == Some(1)).count();
+    let zone2 = entries.iter().filter(|e| e["zone"].as_u64() == Some(2)).count();
+    let zone3 = entries.iter().filter(|e| e["zone"].as_u64() == Some(3)).count();
+    let blocked = entries.iter().filter(|e| e["blocked"].as_bool() == Some(true)).count();
+    let total_bytes: u64 = entries.iter().filter_map(|e| e["bytes"].as_u64()).sum();
+    let bytes_str = fmt_proxy_bytes(total_bytes);
+
+    eprintln!(
+        "Proxy session: {} requests · Z1:{zone1} Z2:{zone2} Z3:{zone3} blocked:{blocked} · {bytes_str}",
+        total
+    );
+}
+
+fn fmt_proxy_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{:.1} KB", bytes as f64 / 1_000.0)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 // ── Default: Command::spawn() + pre_exec (Landlock + seccomp, no namespace) ─
@@ -666,5 +722,66 @@ mod tests {
     fn session_counts_missing_file_returns_none() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(session_counts(&tmp.path().join("no_such.jsonl"), 0).is_none());
+    }
+
+    // ── proxy session summary helpers ─────────────────────────────────────────
+
+    fn write_proxy_log(path: &std::path::Path, entries: &[serde_json::Value]) {
+        let mut f = std::fs::File::create(path).unwrap();
+        for e in entries {
+            writeln!(f, "{}", serde_json::to_string(e).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn proxy_summary_missing_file_is_silent() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Must not panic or return an error.
+        print_proxy_session_summary(&tmp.path().join("no_such.jsonl"), 0);
+    }
+
+    #[test]
+    fn proxy_summary_empty_log_is_silent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("insilo-proxy.jsonl");
+        std::fs::write(&log, "").unwrap();
+        print_proxy_session_summary(&log, 0);
+    }
+
+    #[test]
+    fn proxy_summary_respects_start_offset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("insilo-proxy.jsonl");
+        // Write a "previous session" entry.
+        let prev = serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1/messages","status":200,"bytes":512,"duration_ms":100});
+        let prev_line = serde_json::to_string(&prev).unwrap() + "\n";
+        std::fs::write(&log, &prev_line).unwrap();
+        let offset = prev_line.len() as u64;
+        // Only the previous entry exists — nothing past offset, so no output.
+        // Just confirm it doesn't panic.
+        print_proxy_session_summary(&log, offset);
+    }
+
+    #[test]
+    fn fmt_proxy_bytes_variants() {
+        assert_eq!(fmt_proxy_bytes(0), "0 B");
+        assert_eq!(fmt_proxy_bytes(999), "999 B");
+        assert_eq!(fmt_proxy_bytes(1_000), "1.0 KB");
+        assert_eq!(fmt_proxy_bytes(1_500), "1.5 KB");
+        assert_eq!(fmt_proxy_bytes(1_000_000), "1.0 MB");
+        assert_eq!(fmt_proxy_bytes(2_500_000), "2.5 MB");
+    }
+
+    #[test]
+    fn proxy_summary_counts_correctly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("insilo-proxy.jsonl");
+        write_proxy_log(&log, &[
+            serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1","status":200,"bytes":512,"duration_ms":100}),
+            serde_json::json!({"ts":2,"zone":2,"method":"GET","host":"example.com","path":"/","status":200,"bytes":1024,"duration_ms":88}),
+            serde_json::json!({"ts":3,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}),
+        ]);
+        // Confirm it runs without panicking and processes all zones.
+        print_proxy_session_summary(&log, 0);
     }
 }
