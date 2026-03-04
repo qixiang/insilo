@@ -84,6 +84,21 @@ impl Default for SecuritySection {
     }
 }
 
+/// A single auto-approve rule.  Requests whose `action` matches exactly (and
+/// whose `details` contains `pattern`, if set) are approved automatically
+/// without human review.  They are still written to the audit log with
+/// `"auto": true` so they remain visible.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateAutoApproveRule {
+    /// Exact action name to match (e.g. `"read_file"`).
+    pub action: String,
+    /// Optional substring that must appear somewhere in the details string.
+    /// When absent, any details string is accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GateSection {
@@ -95,11 +110,17 @@ pub struct GateSection {
     /// seconds.  `None` (the default) waits indefinitely.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Rules for auto-approving requests without human input.  Each rule
+    /// specifies an `action` (exact match) and an optional `pattern`
+    /// (substring match on details).  Matched requests are logged with
+    /// `"auto": true` and immediately approved.
+    #[serde(default)]
+    pub auto_approve: Vec<GateAutoApproveRule>,
 }
 
 impl Default for GateSection {
     fn default() -> Self {
-        Self { enabled: false, timeout_secs: None }
+        Self { enabled: false, timeout_secs: None, auto_approve: Vec::new() }
     }
 }
 
@@ -167,6 +188,25 @@ mod tests {
         let s = cfg.to_toml();
         let cfg2: Config = toml::from_str(&s).unwrap();
         assert!(cfg2.gate.enabled);
+    }
+
+    #[test]
+    fn gate_auto_approve_round_trips() {
+        let toml_str = concat!(
+            "[sandbox]\nworkspace = \".\"\n[gate]\nenabled = true\n",
+            "[[gate.auto_approve]]\naction = \"read_file\"\n",
+            "[[gate.auto_approve]]\naction = \"bash\"\npattern = \"ls\"\n",
+        );
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.gate.auto_approve.len(), 2);
+        assert_eq!(cfg.gate.auto_approve[0].action, "read_file");
+        assert!(cfg.gate.auto_approve[0].pattern.is_none());
+        assert_eq!(cfg.gate.auto_approve[1].action, "bash");
+        assert_eq!(cfg.gate.auto_approve[1].pattern.as_deref(), Some("ls"));
+        // Round-trip through TOML.
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.gate.auto_approve.len(), 2);
     }
 
     #[test]

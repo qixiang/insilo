@@ -57,6 +57,7 @@ impl McpJsonGuard {
         workspace: &Path,
         gate_binary: &Path,
         timeout_secs: Option<u64>,
+        auto_rules: &[crate::config::GateAutoApproveRule],
     ) -> anyhow::Result<Self> {
         let workspace_canon =
             workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
@@ -75,21 +76,39 @@ impl McpJsonGuard {
             return Ok(Self { created: None });
         }
 
-        // Write a minimal .mcp.json for Claude Code.
-        // INSILO_GATE_LOG  — where the gate appends its JSONL audit log.
+        // Build the env block for the MCP server entry.
+        // INSILO_GATE_LOG          — where the gate appends its JSONL audit log.
         // INSILO_GATE_TIMEOUT_SECS — auto-deny after N seconds (omitted = wait forever).
-        let binary = gate_binary.display();
-        let log = log_path.display();
-        let timeout_line = timeout_secs
-            .map(|s| format!(",\n        \"INSILO_GATE_TIMEOUT_SECS\": \"{s}\""))
-            .unwrap_or_default();
-        let json = format!(
-            "{{\n  \"mcpServers\": {{\n    \"insilo-gate\": {{\n      \
-             \"command\": \"{binary}\",\n      \"args\": [],\n      \
-             \"env\": {{\n        \"INSILO_GATE_LOG\": \"{log}\"{timeout_line}\n      }}\n    \
-             }}\n  }}\n}}\n"
+        // INSILO_GATE_AUTO_RULES   — JSON array of {action, pattern?} auto-approve rules.
+        let mut env = serde_json::Map::new();
+        env.insert(
+            "INSILO_GATE_LOG".into(),
+            serde_json::Value::String(log_path.display().to_string()),
         );
-        std::fs::write(&path, json)?;
+        if let Some(secs) = timeout_secs {
+            env.insert(
+                "INSILO_GATE_TIMEOUT_SECS".into(),
+                serde_json::Value::String(secs.to_string()),
+            );
+        }
+        if !auto_rules.is_empty() {
+            env.insert(
+                "INSILO_GATE_AUTO_RULES".into(),
+                serde_json::Value::String(serde_json::to_string(auto_rules)?),
+            );
+        }
+
+        let mcp = serde_json::json!({
+            "mcpServers": {
+                "insilo-gate": {
+                    "command": gate_binary.display().to_string(),
+                    "args": [],
+                    "env": serde_json::Value::Object(env),
+                }
+            }
+        });
+        let json_str = serde_json::to_string_pretty(&mcp)?;
+        std::fs::write(&path, format!("{json_str}\n"))?;
         info!(path = %path.display(), log = %log_path.display(), "gate: wrote .mcp.json");
         Ok(Self { created: Some(path) })
     }
@@ -191,6 +210,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             &cfg.sandbox.workspace,
             &gate_bin,
             cfg.gate.timeout_secs,
+            &cfg.gate.auto_approve,
         )?);
         info!(binary = %gate_bin.display(), "gate: enabled");
     } else {

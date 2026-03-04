@@ -14,6 +14,13 @@ allow_hosts = []
 enabled = false
 # Automatically deny requests waiting longer than this many seconds (default: wait forever).
 # timeout_secs = 30
+# Auto-approve rules: requests whose action matches exactly (and whose details
+# contain the optional pattern) are approved without human input, but still logged.
+# [[gate.auto_approve]]
+# action = "read_file"          # approve all read_file calls
+# [[gate.auto_approve]]
+# action = "bash"
+# pattern = "ls "               # approve bash calls containing "ls "
 
 [security]
 seccomp = true

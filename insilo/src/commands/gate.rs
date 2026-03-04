@@ -149,6 +149,8 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let total = entries.len();
     let approved = entries.iter().filter(|e| e["decision"] == "approved").count();
     let denied = total - approved;
+    let auto_approved =
+        entries.iter().filter(|e| e["auto"].as_bool() == Some(true)).count();
 
     // Count by action.
     let mut action_counts: HashMap<&str, usize> = HashMap::new();
@@ -175,17 +177,22 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let approved_pct = approved as f64 * 100.0 / total as f64;
     let denied_pct = 100.0 - approved_pct;
 
+    let auto_suffix = if auto_approved > 0 {
+        format!("  ({auto_approved} auto)")
+    } else {
+        String::new()
+    };
     if color {
         let _ = writeln!(
             out,
-            "  \x1b[32mApproved: {approved:<5}\x1b[0m  \x1b[2m({approved_pct:.1}%)\x1b[0m"
+            "  \x1b[32mApproved: {approved:<5}\x1b[0m  \x1b[2m({approved_pct:.1}%){auto_suffix}\x1b[0m"
         );
         let _ = writeln!(
             out,
             "  \x1b[31mDenied:   {denied:<5}\x1b[0m  \x1b[2m({denied_pct:.1}%)\x1b[0m"
         );
     } else {
-        let _ = writeln!(out, "  Approved: {approved:<5}  ({approved_pct:.1}%)");
+        let _ = writeln!(out, "  Approved: {approved:<5}  ({approved_pct:.1}%){auto_suffix}");
         let _ = writeln!(out, "  Denied:   {denied:<5}  ({denied_pct:.1}%)");
     }
     let _ = writeln!(out);
@@ -253,14 +260,19 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
         detail_line.to_owned()
     };
 
-    // Pad decision to fixed width before applying color (escape codes skew alignment).
-    let decision_upper = decision.to_uppercase();
-    let decision_padded = format!("{decision_upper:<8}");
+    // Auto-approved entries show "AUTO    " instead of "APPROVED".
+    let is_auto = val["auto"].as_bool() == Some(true);
+    let decision_label = if is_auto { "AUTO" } else { &decision.to_uppercase() };
+    let decision_padded = format!("{decision_label:<8}");
 
     if color {
         let ts_out = format!("\x1b[2m{ts_str}\x1b[0m");
         let decision_out = if decision == "approved" {
-            format!("\x1b[32m{decision_padded}\x1b[0m")
+            if is_auto {
+                format!("\x1b[36m{decision_padded}\x1b[0m") // cyan for auto
+            } else {
+                format!("\x1b[32m{decision_padded}\x1b[0m") // green for human-approved
+            }
         } else {
             format!("\x1b[31m{decision_padded}\x1b[0m")
         };

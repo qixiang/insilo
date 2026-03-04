@@ -105,18 +105,55 @@ fn tool_schema() -> Value {
     })
 }
 
+// ── Auto-approve rules ────────────────────────────────────────────────────────
+
+/// A single auto-approve rule read from `INSILO_GATE_AUTO_RULES`.
+#[derive(Debug, Clone, Deserialize)]
+struct AutoApproveRule {
+    action: String,
+    #[serde(default)]
+    pattern: Option<String>,
+}
+
+impl AutoApproveRule {
+    fn matches(&self, action: &str, details: &str) -> bool {
+        self.action == action
+            && self.pattern.as_deref().map_or(true, |p| details.contains(p))
+    }
+}
+
+/// Parse auto-approve rules from the `INSILO_GATE_AUTO_RULES` env var (JSON array).
+fn read_auto_rules() -> Vec<AutoApproveRule> {
+    std::env::var("INSILO_GATE_AUTO_RULES")
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
 // ── Queue-based approver (production) ────────────────────────────────────────
 
-/// Build an approver closure that pushes requests onto the shared queue and
-/// blocks until the TUI operator responds (or the TUI exits, or timeout fires).
+/// Build an approver closure that:
+/// 1. Checks `auto_rules` — if a rule matches, approves immediately (logged
+///    with `"auto": true`) without touching the TUI queue.
+/// 2. Otherwise, pushes the request onto the shared queue and blocks until
+///    the TUI operator responds (or the TUI exits, or timeout fires).
 fn make_queue_approver(
     queue: SharedQueue,
     running: Arc<AtomicBool>,
     log: Option<Arc<Mutex<fs::File>>>,
     timeout: Option<Duration>,
+    auto_rules: Vec<AutoApproveRule>,
 ) -> impl Fn(&str, &str) -> Result<bool> {
     let counter = Arc::new(AtomicU64::new(0));
     move |action: &str, details: &str| -> Result<bool> {
+        // ── Auto-approve fast path ─────────────────────────────────────────
+        for rule in &auto_rules {
+            if rule.matches(action, details) {
+                append_log_entry(&log, action, details, true, Instant::now(), true);
+                return Ok(true);
+            }
+        }
+
         if !running.load(Ordering::Relaxed) {
             return Err(anyhow::anyhow!("insilo-gate: TUI has exited"));
         }
@@ -135,7 +172,7 @@ fn make_queue_approver(
         loop {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(approved) => {
-                    append_log_entry(&log, action, details, approved, arrived_at);
+                    append_log_entry(&log, action, details, approved, arrived_at, false);
                     return Ok(approved);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -149,7 +186,7 @@ fn make_queue_approver(
                     if let Some(t) = timeout {
                         if arrived_at.elapsed() >= t {
                             queue.lock().unwrap().retain(|r| r.id != id);
-                            append_log_entry(&log, action, details, false, arrived_at);
+                            append_log_entry(&log, action, details, false, arrived_at, false);
                             return Ok(false);
                         }
                     }
@@ -174,6 +211,7 @@ fn append_log_entry(
     details: &str,
     approved: bool,
     arrived_at: Instant,
+    is_auto: bool,
 ) {
     let Some(log) = log else { return };
     let ts = SystemTime::now()
@@ -182,14 +220,17 @@ fn append_log_entry(
         .as_secs();
     let wait_ms = arrived_at.elapsed().as_millis();
     let decision = if approved { "approved" } else { "denied" };
-    let line = serde_json::to_string(&json!({
+    let mut entry = json!({
         "ts": ts,
         "action": action,
         "details": details,
         "decision": decision,
         "wait_ms": wait_ms,
-    }))
-    .unwrap_or_default();
+    });
+    if is_auto {
+        entry["auto"] = serde_json::Value::Bool(true);
+    }
+    let line = serde_json::to_string(&entry).unwrap_or_default();
     if let Ok(mut f) = log.lock() {
         let _ = writeln!(f, "{line}");
     }
@@ -320,6 +361,7 @@ fn main() -> Result<()> {
     let running = Arc::new(AtomicBool::new(true));
     let log = open_log_file();
     let timeout = read_timeout();
+    let auto_rules = read_auto_rules();
 
     // Spawn the ratatui TUI on a background thread.
     // It draws on /dev/tty (independent of the MCP stdin/stdout pipes).
@@ -335,7 +377,7 @@ fn main() -> Result<()> {
 
     // Run the MCP JSON-RPC loop on the main thread.
     let approver =
-        make_queue_approver(Arc::clone(&queue), Arc::clone(&running), log, timeout);
+        make_queue_approver(Arc::clone(&queue), Arc::clone(&running), log, timeout, auto_rules);
     let mcp_result = run(io::stdin().lock(), &mut io::stdout().lock(), approver);
 
     // Signal TUI to exit (handles the case where stdin closed first).
@@ -516,7 +558,7 @@ mod tests {
             move |action, details| {
                 let n = calls.fetch_add(1, Ordering::Relaxed);
                 let approved = n == 0; // approve first, deny second
-                append_log_entry(&log, action, details, approved, Instant::now());
+                append_log_entry(&log, action, details, approved, Instant::now(), false);
                 Ok(approved)
             },
         )
@@ -552,10 +594,108 @@ mod tests {
             Arc::clone(&running),
             None,
             Some(Duration::from_millis(1)),
+            vec![],
         );
         let result = approver("bash", "rm -rf /").unwrap();
         assert!(!result, "should be denied by timeout");
         // The timed-out item must have been removed from the queue.
         assert!(queue.lock().unwrap().is_empty());
+    }
+
+    // ── Auto-approve rule tests ────────────────────────────────────────────────
+
+    fn make_approver_with_rules(rules: Vec<AutoApproveRule>) -> impl Fn(&str, &str) -> Result<bool> {
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(true));
+        make_queue_approver(Arc::clone(&queue), running, None, None, rules)
+    }
+
+    #[test]
+    fn auto_approve_action_only_matches_any_details() {
+        let approver = make_approver_with_rules(vec![AutoApproveRule {
+            action: "read_file".into(),
+            pattern: None,
+        }]);
+        assert!(approver("read_file", "/any/path").unwrap());
+        assert!(approver("read_file", "").unwrap());
+    }
+
+    #[test]
+    fn auto_approve_rule_matches_method() {
+        // Verify the AutoApproveRule::matches logic directly.
+        let rule_any = AutoApproveRule { action: "read_file".into(), pattern: None };
+        assert!(rule_any.matches("read_file", "/any/path"));
+        assert!(rule_any.matches("read_file", ""));
+        assert!(!rule_any.matches("bash", "/any/path"), "action mismatch");
+
+        let rule_pat =
+            AutoApproveRule { action: "bash".into(), pattern: Some("ls ".into()) };
+        assert!(rule_pat.matches("bash", "ls /tmp"));
+        assert!(rule_pat.matches("bash", "ls -la /workspace"));
+        assert!(!rule_pat.matches("bash", "rm -rf /"), "pattern absent");
+        assert!(!rule_pat.matches("read_file", "ls /tmp"), "action mismatch");
+    }
+
+    #[test]
+    fn auto_approve_bypasses_queue_when_running_false() {
+        // Even with running=false (TUI exited), auto-approved actions still
+        // succeed because they never touch the queue.
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(false));
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+        );
+        // Auto-approve bypasses the running check entirely.
+        assert!(approver("read_file", "/workspace/file.rs").unwrap());
+        // Non-matching action falls through to queue path; running=false → error.
+        assert!(approver("bash", "ls /tmp").is_err());
+        // Queue must remain empty (auto-approved item never entered it).
+        assert!(queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn auto_approve_writes_auto_true_to_log() {
+        let log_file = tempfile::NamedTempFile::new().unwrap();
+        let log_path = log_file.path().to_path_buf();
+        let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
+
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(true));
+        let approver = make_queue_approver(
+            queue,
+            running,
+            log,
+            None,
+            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+        );
+
+        let result = approver("read_file", "/workspace/main.rs").unwrap();
+        assert!(result);
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        let entry: Value = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(entry["action"], "read_file");
+        assert_eq!(entry["decision"], "approved");
+        assert_eq!(entry["auto"], true);
+        assert_eq!(entry["wait_ms"], 0_u64); // effectively instant
+    }
+
+    #[test]
+    fn non_auto_approve_does_not_set_auto_field() {
+        let log_file = tempfile::NamedTempFile::new().unwrap();
+        let log_path = log_file.path().to_path_buf();
+        let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
+
+        // Directly call append_log_entry with is_auto=false and verify field absent.
+        append_log_entry(&log, "bash", "ls /tmp", true, Instant::now(), false);
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        let entry: Value = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(entry["decision"], "approved");
+        assert!(entry["auto"].is_null(), "auto field should be absent for human decisions");
     }
 }
