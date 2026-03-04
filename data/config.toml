@@ -12,6 +12,8 @@ allow_hosts = []
 # When true, insilo run writes a .mcp.json in the workspace so Claude Code
 # automatically loads insilo-gate as an MCP server for human-in-the-loop approval.
 enabled = false
+# Automatically deny requests waiting longer than this many seconds (default: wait forever).
+# timeout_secs = 30
 
 [security]
 seccomp = true

@@ -53,7 +53,11 @@ struct McpJsonGuard {
 }
 
 impl McpJsonGuard {
-    fn setup(workspace: &Path, gate_binary: &Path) -> anyhow::Result<Self> {
+    fn setup(
+        workspace: &Path,
+        gate_binary: &Path,
+        timeout_secs: Option<u64>,
+    ) -> anyhow::Result<Self> {
         let workspace_canon =
             workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
         let path = workspace_canon.join(".mcp.json");
@@ -72,13 +76,17 @@ impl McpJsonGuard {
         }
 
         // Write a minimal .mcp.json for Claude Code.
-        // INSILO_GATE_LOG tells the gate where to append its JSONL audit log.
+        // INSILO_GATE_LOG  — where the gate appends its JSONL audit log.
+        // INSILO_GATE_TIMEOUT_SECS — auto-deny after N seconds (omitted = wait forever).
         let binary = gate_binary.display();
         let log = log_path.display();
+        let timeout_line = timeout_secs
+            .map(|s| format!(",\n        \"INSILO_GATE_TIMEOUT_SECS\": \"{s}\""))
+            .unwrap_or_default();
         let json = format!(
             "{{\n  \"mcpServers\": {{\n    \"insilo-gate\": {{\n      \
              \"command\": \"{binary}\",\n      \"args\": [],\n      \
-             \"env\": {{ \"INSILO_GATE_LOG\": \"{log}\" }}\n    \
+             \"env\": {{\n        \"INSILO_GATE_LOG\": \"{log}\"{timeout_line}\n      }}\n    \
              }}\n  }}\n}}\n"
         );
         std::fs::write(&path, json)?;
@@ -179,7 +187,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         if let Some(parent) = gate_bin.parent() {
             extra_ro_paths.push(parent.to_path_buf());
         }
-        _mcp_guard = Some(McpJsonGuard::setup(&cfg.sandbox.workspace, &gate_bin)?);
+        _mcp_guard = Some(McpJsonGuard::setup(
+            &cfg.sandbox.workspace,
+            &gate_bin,
+            cfg.gate.timeout_secs,
+        )?);
         info!(binary = %gate_bin.display(), "gate: enabled");
     } else {
         _mcp_guard = None;

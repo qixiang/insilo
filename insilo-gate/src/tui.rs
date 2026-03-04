@@ -28,7 +28,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -48,7 +48,7 @@ use ratatui::{
 
 use crate::{PendingRequest, SharedQueue};
 
-// ── Elapsed-time formatting ───────────────────────────────────────────────────
+// ── Time formatting ───────────────────────────────────────────────────────────
 
 pub fn format_elapsed(d: Duration) -> String {
     let secs = d.as_secs();
@@ -61,6 +61,18 @@ pub fn format_elapsed(d: Duration) -> String {
     }
 }
 
+/// Format time remaining before auto-deny.  Returns `(label, urgent)` where
+/// `urgent` is true when ≤ 10 s remain (render in red instead of yellow).
+pub fn format_remaining(timeout: Duration, arrived_at: Instant) -> (String, bool) {
+    let elapsed = arrived_at.elapsed();
+    if elapsed >= timeout {
+        ("T-0s".to_owned(), true)
+    } else {
+        let remaining = (timeout - elapsed).as_secs();
+        (format!("T-{remaining}s"), remaining <= 10)
+    }
+}
+
 // ── App state ─────────────────────────────────────────────────────────────────
 
 struct App {
@@ -68,11 +80,13 @@ struct App {
     selected: usize,
     /// Vertical scroll offset for the detail panel (reset on selection change).
     detail_scroll: u16,
+    /// Per-request auto-deny timeout (None = wait indefinitely).
+    timeout: Option<Duration>,
 }
 
 impl App {
-    fn new(queue: SharedQueue) -> Self {
-        Self { queue, selected: 0, detail_scroll: 0 }
+    fn new(queue: SharedQueue, timeout: Option<Duration>) -> Self {
+        Self { queue, selected: 0, detail_scroll: 0, timeout }
     }
 
     fn queue_len(&self) -> usize {
@@ -135,7 +149,11 @@ impl App {
 
 // ── TUI entry point ───────────────────────────────────────────────────────────
 
-pub fn run_tui(queue: SharedQueue, running: Arc<AtomicBool>) -> Result<()> {
+pub fn run_tui(
+    queue: SharedQueue,
+    running: Arc<AtomicBool>,
+    timeout: Option<Duration>,
+) -> Result<()> {
     let tty = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -147,7 +165,7 @@ pub fn run_tui(queue: SharedQueue, running: Arc<AtomicBool>) -> Result<()> {
 
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
-    let mut app = App::new(queue);
+    let mut app = App::new(queue, timeout);
 
     let result = event_loop(&mut terminal, &mut app, &running);
 
@@ -200,7 +218,7 @@ fn render(f: &mut Frame, app: &App) {
     if q.is_empty() {
         render_idle(f, area);
     } else {
-        render_queue(f, area, &q, app.selected, app.detail_scroll);
+        render_queue(f, area, &q, app.selected, app.detail_scroll, app.timeout);
     }
 }
 
@@ -240,7 +258,14 @@ fn render_idle(f: &mut Frame, area: Rect) {
     );
 }
 
-fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selected: usize, detail_scroll: u16) {
+fn render_queue(
+    f: &mut Frame,
+    area: Rect,
+    q: &VecDeque<PendingRequest>,
+    selected: usize,
+    detail_scroll: u16,
+    timeout: Option<Duration>,
+) {
     // ── Layout: list (40%) | detail panel (rest) | help bar (3 lines) ─────────
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -277,11 +302,20 @@ fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selecte
             } else {
                 Style::default().fg(Color::DarkGray)
             };
-            let ts_style = Style::default()
-                .fg(if focused { Color::Yellow } else { Color::DarkGray })
-                .add_modifier(Modifier::DIM);
+            // When a timeout is set: show "T-Xs" countdown; turn red when ≤ 10 s remain.
+            let (time_str, urgent) = if let Some(t) = timeout {
+                format_remaining(t, req.arrived_at)
+            } else {
+                (format_elapsed(req.arrived_at.elapsed()), false)
+            };
+            let ts_style = if urgent {
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(if focused { Color::Yellow } else { Color::DarkGray })
+                    .add_modifier(Modifier::DIM)
+            };
 
-            let elapsed = format_elapsed(req.arrived_at.elapsed());
             // Show only the first line as the summary — full text is in the detail panel.
             let summary = req.details.lines().next().unwrap_or("").to_owned();
 
@@ -290,7 +324,7 @@ fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selecte
                     Span::raw(marker),
                     Span::styled(req.action.clone(), action_style),
                     Span::raw("  "),
-                    Span::styled(elapsed, ts_style),
+                    Span::styled(time_str, ts_style),
                 ]),
                 Line::from(vec![Span::raw("  "), Span::styled(summary, summary_style)]),
                 Line::from(""), // blank separator between items
@@ -303,13 +337,18 @@ fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selecte
     // ── Full-text detail panel ────────────────────────────────────────────────
     let focused_idx = selected.min(q.len().saturating_sub(1));
     if let Some(req) = q.get(focused_idx) {
-        let elapsed = format_elapsed(req.arrived_at.elapsed());
+        let (time_str, urgent) = if let Some(t) = timeout {
+            format_remaining(t, req.arrived_at)
+        } else {
+            (format_elapsed(req.arrived_at.elapsed()), false)
+        };
+        let detail_border_color = if urgent { Color::Red } else { Color::Yellow };
         let detail_block = Block::default()
-            .title(format!(" {} · {} ", req.action, elapsed))
+            .title(format!(" {} · {} ", req.action, time_str))
             .title_alignment(Alignment::Left)
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(Color::Yellow));
+            .border_style(Style::default().fg(detail_border_color));
 
         let detail = Paragraph::new(req.details.as_str())
             .block(detail_block)
@@ -375,5 +414,43 @@ mod tests {
         assert_eq!(format_elapsed(Duration::from_secs(60)), "1m 0s ago");
         assert_eq!(format_elapsed(Duration::from_secs(90)), "1m 30s ago");
         assert_eq!(format_elapsed(Duration::from_secs(125)), "2m 5s ago");
+    }
+
+    fn parse_remaining_secs(label: &str) -> u64 {
+        label
+            .strip_prefix("T-")
+            .and_then(|s| s.strip_suffix('s'))
+            .and_then(|n| n.parse().ok())
+            .expect("label should be T-Xs")
+    }
+
+    #[test]
+    fn remaining_not_urgent() {
+        // 30 s timeout, arrived ~5 s ago → ~25 s remaining, not urgent.
+        // Allow ±1 s to absorb sub-millisecond elapsed-time drift in tests.
+        let arrived = Instant::now() - Duration::from_secs(5);
+        let (label, urgent) = format_remaining(Duration::from_secs(30), arrived);
+        let secs = parse_remaining_secs(&label);
+        assert!((24..=25).contains(&secs), "expected ~25s remaining, got {label}");
+        assert!(!urgent);
+    }
+
+    #[test]
+    fn remaining_urgent() {
+        // 30 s timeout, arrived ~25 s ago → ~5 s remaining, urgent.
+        let arrived = Instant::now() - Duration::from_secs(25);
+        let (label, urgent) = format_remaining(Duration::from_secs(30), arrived);
+        let secs = parse_remaining_secs(&label);
+        assert!((4..=5).contains(&secs), "expected ~5s remaining, got {label}");
+        assert!(urgent);
+    }
+
+    #[test]
+    fn remaining_expired() {
+        // Timeout already exceeded
+        let arrived = Instant::now() - Duration::from_secs(60);
+        let (label, urgent) = format_remaining(Duration::from_secs(30), arrived);
+        assert_eq!(label, "T-0s");
+        assert!(urgent);
     }
 }

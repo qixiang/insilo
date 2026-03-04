@@ -91,11 +91,15 @@ pub struct GateSection {
     /// automatically loads `insilo-gate` as an MCP server.  The gate prompts the
     /// operator to approve or deny every tool call the agent makes.
     pub enabled: bool,
+    /// Automatically deny requests that have been waiting longer than this many
+    /// seconds.  `None` (the default) waits indefinitely.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 impl Default for GateSection {
     fn default() -> Self {
-        Self { enabled: false }
+        Self { enabled: false, timeout_secs: None }
     }
 }
 

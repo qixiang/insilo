@@ -108,11 +108,12 @@ fn tool_schema() -> Value {
 // ── Queue-based approver (production) ────────────────────────────────────────
 
 /// Build an approver closure that pushes requests onto the shared queue and
-/// blocks until the TUI operator responds (or the TUI exits).
+/// blocks until the TUI operator responds (or the TUI exits, or timeout fires).
 fn make_queue_approver(
     queue: SharedQueue,
     running: Arc<AtomicBool>,
     log: Option<Arc<Mutex<fs::File>>>,
+    timeout: Option<Duration>,
 ) -> impl Fn(&str, &str) -> Result<bool> {
     let counter = Arc::new(AtomicU64::new(0));
     move |action: &str, details: &str| -> Result<bool> {
@@ -129,8 +130,8 @@ fn make_queue_approver(
             arrived_at,
             respond: tx,
         });
-        // Poll for the TUI's decision, checking the running flag every 50 ms
-        // so we notice quickly when the operator quits.
+        // Poll for the TUI's decision every 50 ms, also checking the running
+        // flag and the per-request timeout on each iteration.
         loop {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(approved) => {
@@ -139,11 +140,18 @@ fn make_queue_approver(
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if !running.load(Ordering::Relaxed) {
-                        // Remove our (now-orphaned) request and bail.
                         queue.lock().unwrap().retain(|r| r.id != id);
                         return Err(anyhow::anyhow!(
                             "insilo-gate: TUI exited while waiting for approval"
                         ));
+                    }
+                    // Auto-deny when the per-request timeout has elapsed.
+                    if let Some(t) = timeout {
+                        if arrived_at.elapsed() >= t {
+                            queue.lock().unwrap().retain(|r| r.id != id);
+                            append_log_entry(&log, action, details, false, arrived_at);
+                            return Ok(false);
+                        }
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -152,6 +160,12 @@ fn make_queue_approver(
             }
         }
     }
+}
+
+/// Parse the `INSILO_GATE_TIMEOUT_SECS` env var into an optional `Duration`.
+fn read_timeout() -> Option<Duration> {
+    let secs: u64 = std::env::var("INSILO_GATE_TIMEOUT_SECS").ok()?.parse().ok()?;
+    if secs == 0 { None } else { Some(Duration::from_secs(secs)) }
 }
 
 fn append_log_entry(
@@ -305,6 +319,7 @@ fn main() -> Result<()> {
     let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
     let running = Arc::new(AtomicBool::new(true));
     let log = open_log_file();
+    let timeout = read_timeout();
 
     // Spawn the ratatui TUI on a background thread.
     // It draws on /dev/tty (independent of the MCP stdin/stdout pipes).
@@ -312,14 +327,15 @@ fn main() -> Result<()> {
         let queue = Arc::clone(&queue);
         let running = Arc::clone(&running);
         std::thread::spawn(move || {
-            let result = tui::run_tui(queue, Arc::clone(&running));
+            let result = tui::run_tui(queue, Arc::clone(&running), timeout);
             running.store(false, Ordering::Relaxed);
             result
         })
     };
 
     // Run the MCP JSON-RPC loop on the main thread.
-    let approver = make_queue_approver(Arc::clone(&queue), Arc::clone(&running), log);
+    let approver =
+        make_queue_approver(Arc::clone(&queue), Arc::clone(&running), log, timeout);
     let mcp_result = run(io::stdin().lock(), &mut io::stdout().lock(), approver);
 
     // Signal TUI to exit (handles the case where stdin closed first).
@@ -520,5 +536,26 @@ mod tests {
         assert!(entries[0]["wait_ms"].as_u64().is_some());
         assert_eq!(entries[1]["action"], "file_delete");
         assert_eq!(entries[1]["decision"], "denied");
+    }
+
+    /// A very short timeout (1 ms) causes the approver to auto-deny without any
+    /// operator input.  No TUI or tty is needed for this test.
+    ///
+    /// The first `recv_timeout(50 ms)` poll will fire after ~50 ms; by then
+    /// `arrived_at.elapsed()` ≫ 1 ms, so the auto-deny branch is taken.
+    #[test]
+    fn timeout_causes_auto_deny() {
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(true));
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            Arc::clone(&running),
+            None,
+            Some(Duration::from_millis(1)),
+        );
+        let result = approver("bash", "rm -rf /").unwrap();
+        assert!(!result, "should be denied by timeout");
+        // The timed-out item must have been removed from the queue.
+        assert!(queue.lock().unwrap().is_empty());
     }
 }
