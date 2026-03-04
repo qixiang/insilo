@@ -23,6 +23,7 @@ fn main() {
         Command::Init(args) => commands::init::init(args.output, args.force),
         Command::Config(args) => commands::config::config(args.subcommand),
         Command::Gate(args) => commands::gate::gate(args),
+        Command::Proxy(args) => commands::proxy::proxy(args),
     };
     std::process::exit(exit_code);
 }

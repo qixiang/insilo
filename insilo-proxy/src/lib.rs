@@ -1,5 +1,6 @@
 // insilo-proxy: HTTP MITM proxy + DNS filter (three-zone model).
 
+pub mod access_log;
 pub mod ca;
 pub mod dns;
 pub mod error;

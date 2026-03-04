@@ -21,6 +21,8 @@ pub enum Command {
     Config(ConfigArgs),
     /// Gate management (audit log, etc.)
     Gate(GateArgs),
+    /// Proxy access log management
+    Proxy(ProxyArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -103,6 +105,34 @@ pub enum GateSubcommand {
         /// Workspace directory containing insilo-gate.jsonl (default: .)
         #[arg(short, long, value_name = "DIR", default_value = ".")]
         workspace: std::path::PathBuf,
+    },
+}
+
+#[derive(clap::Args, Debug)]
+pub struct ProxyArgs {
+    #[command(subcommand)]
+    pub subcommand: ProxySubcommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProxySubcommand {
+    /// Pretty-print the proxy access log (workspace/insilo-proxy.jsonl)
+    Log {
+        /// Workspace directory containing insilo-proxy.jsonl (default: .)
+        #[arg(short, long, value_name = "DIR", default_value = ".")]
+        workspace: std::path::PathBuf,
+
+        /// Show only the last N entries
+        #[arg(short = 'n', long, value_name = "N")]
+        last: Option<usize>,
+
+        /// Filter by zone (1, 2, or 3)
+        #[arg(short, long, value_name = "1|2|3")]
+        zone: Option<u8>,
+
+        /// Show only blocked entries
+        #[arg(long)]
+        blocked: bool,
     },
 }
 
@@ -261,6 +291,39 @@ mod tests {
                 _ => panic!("expected Stats"),
             },
             _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_defaults() {
+        let cli = Cli::parse_from(["insilo", "proxy", "log"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { workspace, last, zone, blocked } => {
+                    assert_eq!(workspace, std::path::PathBuf::from("."));
+                    assert!(last.is_none());
+                    assert!(zone.is_none());
+                    assert!(!blocked);
+                }
+            },
+            _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_with_options() {
+        let cli = Cli::parse_from([
+            "insilo", "proxy", "log", "--zone", "1", "--last", "5", "--blocked",
+        ]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { zone, last, blocked, .. } => {
+                    assert_eq!(zone, Some(1u8));
+                    assert_eq!(last, Some(5));
+                    assert!(blocked);
+                }
+            },
+            _ => panic!("expected Proxy"),
         }
     }
 }

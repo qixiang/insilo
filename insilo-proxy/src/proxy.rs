@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Instant};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Full};
@@ -17,6 +17,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::{debug, info, warn};
 
 use crate::{
+    access_log::AccessLog,
     ca::CaConfig,
     error::ProxyError,
     mitm::{client_config, server_config_for_domain},
@@ -58,6 +59,7 @@ struct ProxyState {
     vault: Arc<SecretVault>,
     ca: Arc<CaConfig>,
     client_cfg: Arc<ClientConfig>,
+    access_log: Option<AccessLog>,
 }
 
 /// Serve one HTTP request (CONNECT tunnel or plain proxy request).
@@ -65,14 +67,20 @@ async fn serve_request(
     state: ProxyState,
     mut req: Request<Incoming>,
 ) -> Result<Response<BoxBody>, ProxyError> {
+    let started = Instant::now();
     let host = extract_host(&req).unwrap_or_default();
     let zone = state.classifier.classify_host(&host);
+    let method = req.method().to_string();
+    let path = req.uri().path_and_query().map(|pq| pq.to_string()).unwrap_or_else(|| "/".into());
 
     info!(method = %req.method(), uri = %req.uri(), ?zone, "proxy request");
 
     // Zone 3 — always block.
     if zone == Zone::Zone3 {
         warn!(host, "Zone3 request blocked");
+        if let Some(log) = &state.access_log {
+            log.write_blocked(zone, &method, &host, &path, started);
+        }
         return Ok(error_response(StatusCode::FORBIDDEN, "Blocked: internal/private address"));
     }
 
@@ -82,6 +90,9 @@ async fn serve_request(
         // Zone 2 — only GET and HEAD for plain HTTP.
         if zone == Zone::Zone2 && req.method() != Method::GET && req.method() != Method::HEAD {
             warn!(host, method = %req.method(), "Zone2 non-GET/HEAD blocked");
+            if let Some(log) = &state.access_log {
+                log.write_blocked(zone, &method, &host, &path, started);
+            }
             return Ok(error_response(
                 StatusCode::METHOD_NOT_ALLOWED,
                 "Zone 2: only GET and HEAD are allowed",
@@ -91,7 +102,7 @@ async fn serve_request(
         // Apply secret injection (Zone 1) / auth-header stripping (Zone 2/3).
         state.vault.inject_into_request(&mut req, zone);
 
-        handle_plain_http(req, zone, state.vault.clone()).await
+        handle_plain_http(req, zone, state.vault.clone(), state.access_log.clone(), started).await
     }
 }
 
@@ -235,8 +246,10 @@ async fn run_mitm(
     let svc = service_fn(move |mut req: Request<Incoming>| {
         let domain = domain.clone();
         let vault = state.vault.clone();
+        let access_log = state.access_log.clone();
         let mut sender = sender.clone();
         async move {
+            let started = Instant::now();
             // Zone 2: only GET and HEAD allowed inside the tunnel.
             if zone == Zone::Zone2
                 && req.method() != Method::GET
@@ -247,6 +260,9 @@ async fn run_mitm(
                     method = %req.method(),
                     "MITM Zone2 non-GET/HEAD blocked"
                 );
+                if let Some(log) = &access_log {
+                    log.write_blocked(zone, req.method().as_str(), &domain, "/", started);
+                }
                 return Ok::<Response<BoxBody>, ProxyError>(error_response(
                     StatusCode::METHOD_NOT_ALLOWED,
                     "Zone 2: only GET and HEAD are allowed",
@@ -285,6 +301,7 @@ async fn run_mitm(
                 .to_bytes();
             // Owned string so the borrow of parts.uri is released before we assign to it.
             let path = parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/").to_string();
+            let method_str = parts.method.to_string();
             parts.uri = if upstream_is_h2 {
                 // H2 client needs absolute-form URI so hyper derives :scheme/:authority.
                 format!("https://{domain}{path}")
@@ -346,6 +363,10 @@ async fn run_mitm(
                 );
             }
 
+            if let Some(log) = &access_log {
+                log.write_request(zone, &method_str, &domain, &path, parts.status.as_u16(), resp_bytes.len(), started);
+            }
+
             Ok(Response::from_parts(
                 parts,
                 Full::new(resp_bytes).map_err(|n| match n {}).boxed(),
@@ -374,6 +395,8 @@ async fn handle_plain_http(
     mut req: Request<Incoming>,
     zone: Zone,
     vault: Arc<SecretVault>,
+    access_log: Option<AccessLog>,
+    started: Instant,
 ) -> Result<Response<BoxBody>, ProxyError> {
     let uri = req.uri().clone();
 
@@ -418,6 +441,7 @@ async fn handle_plain_http(
 
     // Rebuild request in origin-form.
     let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let method_str = req.method().to_string();
     *req.uri_mut() = path.parse().unwrap_or_else(|_| "/".parse().unwrap());
 
     let (parts, body) = req.into_parts();
@@ -448,7 +472,7 @@ async fn handle_plain_http(
         .await
         .map_err(|e| ProxyError::Hyper(e.to_string()))?;
 
-    let (parts, body) = upstream_resp.into_parts();
+    let (resp_parts, body) = upstream_resp.into_parts();
 
     // Cap Zone 2 responses.
     let body_bytes = if zone == Zone::Zone2 {
@@ -471,11 +495,15 @@ async fn handle_plain_http(
     };
 
     if zone == Zone::Zone1 {
-        info!(host, status = %parts.status, bytes = body_bytes.len(), "Zone1 response");
+        info!(host, status = %resp_parts.status, bytes = body_bytes.len(), "Zone1 response");
+    }
+
+    if let Some(log) = &access_log {
+        log.write_request(zone, &method_str, host, path, resp_parts.status.as_u16(), body_bytes.len(), started);
     }
 
     Ok(Response::from_parts(
-        parts,
+        resp_parts,
         Full::new(body_bytes)
             .map_err(|never| match never {})
             .boxed(),
@@ -549,6 +577,7 @@ pub async fn run_proxy(
         vault: Arc::new(SecretVault::default()),
         ca: Arc::new(CaConfig::generate()?),
         client_cfg: client_config()?,
+        access_log: None,
     };
     accept_loop(listener, state);
     Ok(addr)
@@ -561,11 +590,12 @@ pub fn serve_on_listener(
     classifier: ZoneClassifier,
     vault: Arc<SecretVault>,
     ca: Arc<CaConfig>,
+    access_log: Option<AccessLog>,
 ) {
     let client_cfg = client_config().expect("TLS client config failed");
     let addr = listener.local_addr().unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
     info!("proxy serving on {addr}");
-    let state = ProxyState { classifier: Arc::new(classifier), vault, ca, client_cfg };
+    let state = ProxyState { classifier: Arc::new(classifier), vault, ca, client_cfg, access_log };
     accept_loop(listener, state);
 }
 
@@ -670,7 +700,7 @@ mod tests {
         let listener = TcpListener::from_std(std_listener).unwrap();
 
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(listener, classifier(&[]), Arc::new(SecretVault::default()), ca);
+        serve_on_listener(listener, classifier(&[]), Arc::new(SecretVault::default()), ca, None);
 
         let mut conn = TcpStream::connect(addr).await.unwrap();
         conn.write_all(
@@ -705,7 +735,7 @@ mod tests {
         std_l.set_nonblocking(true).unwrap();
         let proxy_addr = std_l.local_addr().unwrap();
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca);
+        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca, None);
 
         // Host: zone1.example.com → Zone 1; URI authority points at our echo server.
         let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
@@ -749,7 +779,7 @@ mod tests {
         std_l.set_nonblocking(true).unwrap();
         let proxy_addr = std_l.local_addr().unwrap();
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca);
+        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca, None);
 
         let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
         let req = format!(

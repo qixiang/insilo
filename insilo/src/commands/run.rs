@@ -6,6 +6,7 @@ use std::{
 };
 
 use insilo_proxy::{
+    access_log::AccessLog,
     ca::CaConfig,
     dns::{DnsFilter, serve_on_socket},
     proxy::serve_on_listener,
@@ -394,13 +395,17 @@ fn run_default(
 
     let child = cmd.spawn()?;
 
+    let access_log = AccessLog::open(&workspace.join("insilo-proxy.jsonl"))
+        .map_err(|e| warn!("proxy access log open failed: {e}"))
+        .ok();
+
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
 
     let exit_code = rt.block_on(async move {
         let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
         let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-        serve_on_listener(proxy_listener, classifier.clone(), vault, ca);
+        serve_on_listener(proxy_listener, classifier.clone(), vault, ca, access_log);
         serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
         let mut child = child;
@@ -556,11 +561,15 @@ fn run_with_namespace(
             let rt =
                 tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
 
+            let access_log = AccessLog::open(&workspace.join("insilo-proxy.jsonl"))
+                .map_err(|e| warn!("proxy access log open failed: {e}"))
+                .ok();
+
             let exit_code = rt.block_on(async move {
                 let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
                 let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-                serve_on_listener(proxy_listener, classifier.clone(), vault, ca);
+                serve_on_listener(proxy_listener, classifier.clone(), vault, ca, access_log);
                 serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
                 // Wait for the child without blocking the async runtime.
