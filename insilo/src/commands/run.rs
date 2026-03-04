@@ -221,6 +221,23 @@ pub fn run(args: RunArgs) -> i32 {
     }
 }
 
+/// Ensure the sandbox workspace exists and is a directory.
+///
+/// If it does not exist, it is created (including parents).  If it exists but
+/// is not a directory an error is returned.
+fn validate_or_create_workspace(ws: &std::path::Path) -> anyhow::Result<()> {
+    if ws.exists() {
+        if !ws.is_dir() {
+            anyhow::bail!("sandbox.workspace {:?} exists but is not a directory", ws);
+        }
+    } else {
+        eprintln!("insilo: workspace {:?} does not exist — creating it", ws);
+        std::fs::create_dir_all(ws)
+            .map_err(|e| anyhow::anyhow!("cannot create workspace {:?}: {e}", ws))?;
+    }
+    Ok(())
+}
+
 fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let cfg = Config::load(args.config.as_ref())?;
 
@@ -228,6 +245,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         .cmd
         .split_first()
         .ok_or_else(|| anyhow::anyhow!("no command specified"))?;
+
+    // ── Workspace validation / auto-creation ─────────────────────────────────
+    validate_or_create_workspace(&cfg.sandbox.workspace)?;
 
     // ── Pre-fork: everything here runs single-threaded ──────────────────────
 
@@ -980,5 +1000,29 @@ mod tests {
             },
         };
         print_startup_banner(&cfg, 9999, 4444);
+    }
+
+    // ── validate_or_create_workspace ─────────────────────────────────────────
+
+    #[test]
+    fn workspace_existing_dir_is_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(validate_or_create_workspace(tmp.path()).is_ok());
+    }
+
+    #[test]
+    fn workspace_nonexistent_is_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let new_ws = tmp.path().join("new").join("nested");
+        assert!(!new_ws.exists());
+        validate_or_create_workspace(&new_ws).unwrap();
+        assert!(new_ws.is_dir());
+    }
+
+    #[test]
+    fn workspace_existing_file_is_error() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let err = validate_or_create_workspace(tmp.path()).unwrap_err();
+        assert!(err.to_string().contains("not a directory"));
     }
 }
