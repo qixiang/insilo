@@ -118,7 +118,31 @@ struct AutoApproveRule {
 impl AutoApproveRule {
     fn matches(&self, action: &str, details: &str) -> bool {
         self.action == action
-            && self.pattern.as_deref().map_or(true, |p| details.contains(p))
+            && self.pattern.as_deref().map_or(true, |p| pattern_matches(p, details))
+    }
+}
+
+/// Match `pattern` against `text`.
+///
+/// Patterns are treated as Unix shell globs (`*` matches any sequence of
+/// characters except `/`; `**` matches across path separators; `?` matches
+/// one character; `[abc]` matches a character class).  If the pattern
+/// contains no glob metacharacters (`*`, `?`, `[`) the original
+/// substring-contains semantics are preserved for backward compatibility.
+fn pattern_matches(pattern: &str, text: &str) -> bool {
+    let has_glob = pattern.contains(['*', '?', '[']);
+    if has_glob {
+        let opts = glob::MatchOptions {
+            // '*' and '?' do not cross '/' boundaries; '**' still does.
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
+            case_sensitive: true,
+        };
+        glob::Pattern::new(pattern)
+            .map(|p| p.matches_with(text, opts))
+            .unwrap_or(false)
+    } else {
+        text.contains(pattern)
     }
 }
 
@@ -748,6 +772,49 @@ mod tests {
         assert!(!rule_pat.matches("bash", "rm -rf /"), "pattern absent");
         assert!(!rule_pat.matches("read_file", "ls /tmp"), "action mismatch");
     }
+
+    // ── pattern_matches tests ─────────────────────────────────────────────────
+
+    #[test]
+    fn pattern_no_glob_chars_is_substring() {
+        assert!(pattern_matches("ls", "ls /tmp"));
+        assert!(pattern_matches("rm", "rm -rf /"));
+        assert!(!pattern_matches("mv", "ls /tmp"));
+    }
+
+    #[test]
+    fn pattern_star_matches_within_segment() {
+        // '*' does not cross '/' in glob matching.
+        assert!(pattern_matches("*.rs", "main.rs"));
+        assert!(!pattern_matches("*.rs", "src/main.rs"));
+    }
+
+    #[test]
+    fn pattern_double_star_crosses_separators() {
+        assert!(pattern_matches("/home/**/*.rs", "/home/user/project/main.rs"));
+        assert!(!pattern_matches("/home/**/*.rs", "/etc/passwd"));
+    }
+
+    #[test]
+    fn pattern_question_mark_matches_one_char() {
+        assert!(pattern_matches("file?.txt", "file1.txt"));
+        assert!(pattern_matches("file?.txt", "fileA.txt"));
+        assert!(!pattern_matches("file?.txt", "file10.txt"));
+    }
+
+    #[test]
+    fn pattern_character_class() {
+        assert!(pattern_matches("/tmp/[abc]*", "/tmp/alpha"));
+        assert!(!pattern_matches("/tmp/[abc]*", "/tmp/delta"));
+    }
+
+    #[test]
+    fn pattern_invalid_glob_falls_back_to_false() {
+        // Unclosed bracket is an invalid glob; should return false, not panic.
+        assert!(!pattern_matches("[invalid", "anything"));
+    }
+
+    // ── auto-approve bypass tests (continued) ─────────────────────────────────
 
     #[test]
     fn auto_approve_bypasses_queue_when_running_false() {
