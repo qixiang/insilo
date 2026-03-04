@@ -133,6 +133,10 @@ pub enum ProxySubcommand {
         /// Show only blocked entries
         #[arg(long)]
         blocked: bool,
+
+        /// Follow new entries as they are appended (like tail -f)
+        #[arg(short, long)]
+        follow: bool,
     },
     /// Print a summary of proxy traffic (counts, zones, top hosts, bytes, time span)
     Stats {
@@ -305,11 +309,12 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "log"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { workspace, last, zone, blocked } => {
+                ProxySubcommand::Log { workspace, last, zone, blocked, follow } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(zone.is_none());
                     assert!(!blocked);
+                    assert!(!follow);
                 }
                 other => panic!("expected Log, got {other:?}"),
             },
@@ -329,6 +334,18 @@ mod tests {
                     assert_eq!(last, Some(5));
                     assert!(blocked);
                 }
+                other => panic!("expected Log, got {other:?}"),
+            },
+            _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_follow() {
+        let cli = Cli::parse_from(["insilo", "proxy", "log", "--follow"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { follow, .. } => assert!(follow),
                 other => panic!("expected Log, got {other:?}"),
             },
             _ => panic!("expected Proxy"),

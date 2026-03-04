@@ -4,14 +4,16 @@ use std::{
     collections::HashMap,
     io::{IsTerminal, Write},
     path::PathBuf,
+    thread,
+    time::Duration,
 };
 
 use crate::cli::{ProxyArgs, ProxySubcommand};
 
 pub fn proxy(args: ProxyArgs) -> i32 {
     match args.subcommand {
-        ProxySubcommand::Log { workspace, last, zone, blocked } => {
-            cmd_log(workspace, last, zone, blocked)
+        ProxySubcommand::Log { workspace, last, zone, blocked, follow } => {
+            cmd_log(workspace, last, zone, blocked, follow)
         }
         ProxySubcommand::Stats { workspace } => cmd_stats(workspace),
     }
@@ -157,47 +159,89 @@ fn fmt_duration_secs(secs: u64) -> String {
 
 // ── proxy log ─────────────────────────────────────────────────────────────────
 
-fn cmd_log(workspace: PathBuf, last: Option<usize>, zone_filter: Option<u8>, blocked_only: bool) -> i32 {
+fn cmd_log(
+    workspace: PathBuf,
+    last: Option<usize>,
+    zone_filter: Option<u8>,
+    blocked_only: bool,
+    follow: bool,
+) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
         .join("insilo-proxy.jsonl");
 
     if !log_path.exists() {
-        eprintln!("insilo: proxy access log not found: {}", log_path.display());
-        return 1;
-    }
-
-    let content = match std::fs::read_to_string(&log_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("insilo: {}: {e}", log_path.display());
+        if follow {
+            eprintln!(
+                "insilo: proxy log not found at {} — waiting for first entry…",
+                log_path.display()
+            );
+        } else {
+            eprintln!("insilo: proxy access log not found: {}", log_path.display());
             return 1;
         }
+    }
+
+    let color = std::io::stdout().is_terminal();
+
+    // ── Display existing entries ───────────────────────────────────────────────
+    let content = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = if let Some(n) = last { lines.len().saturating_sub(n) } else { 0 };
+    for line in &lines[start..] {
+        if passes_filter(line, zone_filter, blocked_only) {
+            if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
+                print_entry(&entry, color);
+            }
+        }
+    }
+
+    if !follow {
+        return 0;
+    }
+
+    // ── Follow mode: poll for new bytes appended to the file ──────────────────
+    let mut byte_pos = content.len() as u64;
+    loop {
+        thread::sleep(Duration::from_millis(200));
+
+        let Ok(mut f) = std::fs::File::open(&log_path) else { continue };
+        use std::io::{Read, Seek, SeekFrom};
+
+        let Ok(file_len) = f.seek(SeekFrom::End(0)) else { continue };
+        if file_len <= byte_pos {
+            continue;
+        }
+
+        f.seek(SeekFrom::Start(byte_pos)).ok();
+        let mut buf = String::new();
+        f.read_to_string(&mut buf).ok();
+        byte_pos = file_len;
+
+        for line in buf.lines().filter(|l| !l.trim().is_empty()) {
+            if passes_filter(line, zone_filter, blocked_only) {
+                if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
+                    print_entry(&entry, color);
+                }
+            }
+        }
+    }
+}
+
+fn passes_filter(line: &str, zone_filter: Option<u8>, blocked_only: bool) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+        return false;
     };
-
-    let mut entries: Vec<serde_json::Value> = content
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
-
     if let Some(z) = zone_filter {
-        entries.retain(|e| e["zone"].as_u64() == Some(u64::from(z)));
+        if val["zone"].as_u64() != Some(u64::from(z)) {
+            return false;
+        }
     }
-    if blocked_only {
-        entries.retain(|e| e["blocked"].as_bool() == Some(true));
+    if blocked_only && val["blocked"].as_bool() != Some(true) {
+        return false;
     }
-    if let Some(n) = last {
-        let skip = entries.len().saturating_sub(n);
-        entries = entries.into_iter().skip(skip).collect();
-    }
-
-    let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    for entry in &entries {
-        print_entry(entry, color);
-    }
-    0
+    true
 }
 
 fn print_entry(entry: &serde_json::Value, color: bool) {
@@ -278,33 +322,33 @@ mod tests {
     #[test]
     fn log_missing_file_returns_nonzero() {
         let dir = tempfile::tempdir().unwrap();
-        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, false), 0);
+        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, false, false), 0);
     }
 
     #[test]
     fn log_prints_all_entries() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, false), 0);
     }
 
     #[test]
     fn log_filter_zone() {
         let dir = write_log(&[REQ, BLK, Z2]);
         // Just confirm it returns 0; output is to stdout (not captured in unit tests).
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(1), false), 0);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(3), false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(1), false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(3), false, false), 0);
     }
 
     #[test]
     fn log_filter_blocked() {
         let dir = write_log(&[REQ, BLK]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, true), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, true, false), 0);
     }
 
     #[test]
     fn log_last_n() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(1), None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(1), None, false, false), 0);
     }
 
     #[test]
