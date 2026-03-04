@@ -134,6 +134,12 @@ pub enum ProxySubcommand {
         #[arg(long)]
         blocked: bool,
     },
+    /// Print a summary of proxy traffic (counts, zones, top hosts, bytes, time span)
+    Stats {
+        /// Workspace directory containing insilo-proxy.jsonl (default: .)
+        #[arg(short, long, value_name = "DIR", default_value = ".")]
+        workspace: std::path::PathBuf,
+    },
 }
 
 #[cfg(test)]
@@ -305,6 +311,7 @@ mod tests {
                     assert!(zone.is_none());
                     assert!(!blocked);
                 }
+                other => panic!("expected Log, got {other:?}"),
             },
             _ => panic!("expected Proxy"),
         }
@@ -322,6 +329,21 @@ mod tests {
                     assert_eq!(last, Some(5));
                     assert!(blocked);
                 }
+                other => panic!("expected Log, got {other:?}"),
+            },
+            _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_stats() {
+        let cli = Cli::parse_from(["insilo", "proxy", "stats"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Stats { workspace } => {
+                    assert_eq!(workspace, std::path::PathBuf::from("."));
+                }
+                other => panic!("expected Stats, got {other:?}"),
             },
             _ => panic!("expected Proxy"),
         }

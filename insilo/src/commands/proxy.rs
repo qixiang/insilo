@@ -1,6 +1,10 @@
 //! `insilo proxy` subcommand — proxy access log management.
 
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    io::{IsTerminal, Write},
+    path::PathBuf,
+};
 
 use crate::cli::{ProxyArgs, ProxySubcommand};
 
@@ -9,6 +13,145 @@ pub fn proxy(args: ProxyArgs) -> i32 {
         ProxySubcommand::Log { workspace, last, zone, blocked } => {
             cmd_log(workspace, last, zone, blocked)
         }
+        ProxySubcommand::Stats { workspace } => cmd_stats(workspace),
+    }
+}
+
+// ── proxy stats ───────────────────────────────────────────────────────────────
+
+fn cmd_stats(workspace: PathBuf) -> i32 {
+    let log_path = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.clone())
+        .join("insilo-proxy.jsonl");
+
+    if !log_path.exists() {
+        eprintln!("insilo: proxy access log not found: {}", log_path.display());
+        return 1;
+    }
+
+    let content = match std::fs::read_to_string(&log_path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("insilo: {}: {e}", log_path.display());
+            return 1;
+        }
+    };
+
+    let entries: Vec<serde_json::Value> = content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+
+    if entries.is_empty() {
+        println!("Proxy log: {}", log_path.display());
+        println!("\nNo entries.");
+        return 0;
+    }
+
+    let total = entries.len();
+    let zone1 = entries.iter().filter(|e| e["zone"].as_u64() == Some(1)).count();
+    let zone2 = entries.iter().filter(|e| e["zone"].as_u64() == Some(2)).count();
+    let zone3 = entries.iter().filter(|e| e["zone"].as_u64() == Some(3)).count();
+    let blocked = entries.iter().filter(|e| e["blocked"].as_bool() == Some(true)).count();
+    let total_bytes: u64 = entries.iter().filter_map(|e| e["bytes"].as_u64()).sum();
+
+    let first_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).min().unwrap_or(0);
+    let last_ts  = entries.iter().filter_map(|e| e["ts"].as_u64()).max().unwrap_or(0);
+
+    // Top hosts by request count.
+    let mut host_counts: HashMap<String, usize> = HashMap::new();
+    for e in &entries {
+        if let Some(h) = e["host"].as_str() {
+            *host_counts.entry(h.to_string()).or_default() += 1;
+        }
+    }
+    let mut host_vec: Vec<(String, usize)> = host_counts.into_iter().collect();
+    host_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    host_vec.truncate(10);
+
+    let color = std::io::stdout().is_terminal();
+    let mut out = std::io::stdout().lock();
+
+    let _ = writeln!(out, "Proxy log: {}", log_path.display());
+    let _ = writeln!(out);
+    let _ = writeln!(out, "Total:     {total}");
+
+    let pct = |n: usize| if total > 0 { n as f64 * 100.0 / total as f64 } else { 0.0 };
+
+    // Zone breakdown with colors.
+    let (g, c, r, dim, rst) = if color {
+        ("\x1b[32m", "\x1b[36m", "\x1b[31m", "\x1b[2m", "\x1b[0m")
+    } else {
+        ("", "", "", "", "")
+    };
+    let _ = writeln!(out, "  {g}Zone 1{rst} (allowed APIs):  {zone1:>4}  {dim}({:.1}%){rst}", pct(zone1));
+    let _ = writeln!(out, "  {c}Zone 2{rst} (public web):    {zone2:>4}  {dim}({:.1}%){rst}", pct(zone2));
+    let _ = writeln!(out, "  {r}Zone 3{rst} (internal IPs):  {zone3:>4}  {dim}({:.1}%){rst}", pct(zone3));
+    let _ = writeln!(out, "  {r}Blocked{rst}:                {blocked:>4}  {dim}({:.1}%){rst}", pct(blocked));
+    let _ = writeln!(out, "  Total bytes:            {}", fmt_bytes(total_bytes));
+    let _ = writeln!(out);
+
+    // Top hosts bar chart.
+    if !host_vec.is_empty() {
+        let _ = writeln!(out, "Top hosts:");
+        let bar_width: usize = 24;
+        let max_host_len = host_vec.iter().map(|(h, _)| h.len()).max().unwrap_or(4);
+        let col = max_host_len.min(40);
+        for (host, count) in &host_vec {
+            let filled = count * bar_width / total;
+            let bar = "▓".repeat(filled) + &" ".repeat(bar_width - filled);
+            let pct_val = pct(*count);
+            let host_display = if host.len() > col {
+                format!("{}…", &host[..col - 1])
+            } else {
+                host.clone()
+            };
+            if color {
+                let _ = writeln!(
+                    out,
+                    "  \x1b[1m{host_display:<col$}\x1b[0m  {count:>4}  \x1b[2m{bar}\x1b[0m  {pct_val:4.1}%"
+                );
+            } else {
+                let _ = writeln!(out, "  {host_display:<col$}  {count:>4}  {bar}  {pct_val:4.1}%");
+            }
+        }
+        let _ = writeln!(out);
+    }
+
+    let span_secs = last_ts.saturating_sub(first_ts);
+    let _ = writeln!(
+        out,
+        "Time span: {} → {} ({})",
+        fmt_unix_secs(first_ts),
+        fmt_unix_secs(last_ts),
+        fmt_duration_secs(span_secs),
+    );
+
+    0
+}
+
+fn fmt_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{:.1} KB", bytes as f64 / 1_000.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn fmt_duration_secs(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}h {m}m {s}s")
+    } else if m > 0 {
+        format!("{m}m {s}s")
+    } else {
+        format!("{s}s")
     }
 }
 
@@ -117,7 +260,6 @@ fn fmt_unix_secs(ts: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     fn write_log(entries: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -169,5 +311,41 @@ mod tests {
     fn fmt_unix_secs_known_date() {
         // 2024-03-01 00:00:00 UTC = 1709251200
         assert_eq!(fmt_unix_secs(1709251200), "2024-03-01 00:00:00 UTC");
+    }
+
+    #[test]
+    fn stats_missing_file_returns_nonzero() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_ne!(cmd_stats(dir.path().to_path_buf()), 0);
+    }
+
+    #[test]
+    fn stats_returns_zero_on_valid_log() {
+        let dir = write_log(&[REQ, BLK, Z2]);
+        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+    }
+
+    #[test]
+    fn stats_returns_zero_on_empty_log() {
+        let dir = write_log(&[]);
+        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+    }
+
+    #[test]
+    fn fmt_bytes_variants() {
+        assert_eq!(fmt_bytes(0), "0 B");
+        assert_eq!(fmt_bytes(999), "999 B");
+        assert_eq!(fmt_bytes(1_000), "1.0 KB");
+        assert_eq!(fmt_bytes(1_500), "1.5 KB");
+        assert_eq!(fmt_bytes(1_000_000), "1.0 MB");
+        assert_eq!(fmt_bytes(2_500_000), "2.5 MB");
+    }
+
+    #[test]
+    fn fmt_duration_secs_variants() {
+        assert_eq!(fmt_duration_secs(0), "0s");
+        assert_eq!(fmt_duration_secs(59), "59s");
+        assert_eq!(fmt_duration_secs(60), "1m 0s");
+        assert_eq!(fmt_duration_secs(3661), "1h 1m 1s");
     }
 }
