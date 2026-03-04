@@ -12,6 +12,7 @@ dependencies = [
  "clap",
  "nix",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "toml",

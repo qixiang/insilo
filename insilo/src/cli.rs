@@ -69,6 +69,21 @@ pub enum GateSubcommand {
         /// Follow new entries as they are appended (like tail -f)
         #[arg(short, long)]
         follow: bool,
+
+        /// Filter by decision: approved or denied
+        #[arg(short, long, value_name = "approved|denied")]
+        decision: Option<String>,
+
+        /// Filter entries whose action contains this substring
+        #[arg(short, long, value_name = "PATTERN")]
+        action: Option<String>,
+    },
+
+    /// Print a summary of gate decisions (counts, top actions, time span)
+    Stats {
+        /// Workspace directory containing insilo-gate.jsonl (default: .)
+        #[arg(short, long, value_name = "DIR", default_value = ".")]
+        workspace: std::path::PathBuf,
     },
 }
 
@@ -116,11 +131,14 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "gate", "log"]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Log { workspace, last, follow } => {
+                GateSubcommand::Log { workspace, last, follow, decision, action } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(!follow);
+                    assert!(decision.is_none());
+                    assert!(action.is_none());
                 }
+                _ => panic!("expected Log"),
             },
             _ => panic!("expected Gate"),
         }
@@ -133,11 +151,43 @@ mod tests {
         ]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Log { workspace, last, follow } => {
+                GateSubcommand::Log { workspace, last, follow, .. } => {
                     assert_eq!(workspace, std::path::PathBuf::from("/tmp/ws"));
                     assert_eq!(last, Some(20));
                     assert!(follow);
                 }
+                _ => panic!("expected Log"),
+            },
+            _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_gate_log_filters() {
+        let cli = Cli::parse_from([
+            "insilo", "gate", "log", "--decision", "denied", "--action", "bash",
+        ]);
+        match cli.command {
+            Command::Gate(a) => match a.subcommand {
+                GateSubcommand::Log { decision, action, .. } => {
+                    assert_eq!(decision.as_deref(), Some("denied"));
+                    assert_eq!(action.as_deref(), Some("bash"));
+                }
+                _ => panic!("expected Log"),
+            },
+            _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_gate_stats() {
+        let cli = Cli::parse_from(["insilo", "gate", "stats"]);
+        match cli.command {
+            Command::Gate(a) => match a.subcommand {
+                GateSubcommand::Stats { workspace } => {
+                    assert_eq!(workspace, std::path::PathBuf::from("."));
+                }
+                _ => panic!("expected Stats"),
             },
             _ => panic!("expected Gate"),
         }

@@ -1,6 +1,7 @@
 //! `insilo gate` subcommand — gate management utilities.
 
 use std::{
+    collections::HashMap,
     io::{IsTerminal, Write},
     path::PathBuf,
     thread,
@@ -11,13 +12,22 @@ use crate::cli::{GateArgs, GateSubcommand};
 
 pub fn gate(args: GateArgs) -> i32 {
     match args.subcommand {
-        GateSubcommand::Log { workspace, last, follow } => cmd_log(workspace, last, follow),
+        GateSubcommand::Log { workspace, last, follow, decision, action } => {
+            cmd_log(workspace, last, follow, decision, action)
+        }
+        GateSubcommand::Stats { workspace } => cmd_stats(workspace),
     }
 }
 
 // ── gate log ──────────────────────────────────────────────────────────────────
 
-fn cmd_log(workspace: PathBuf, last: Option<usize>, follow: bool) -> i32 {
+fn cmd_log(
+    workspace: PathBuf,
+    last: Option<usize>,
+    follow: bool,
+    decision: Option<String>,
+    action: Option<String>,
+) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
@@ -40,14 +50,19 @@ fn cmd_log(workspace: PathBuf, last: Option<usize>, follow: bool) -> i32 {
     // ── Read and display existing entries ─────────────────────────────────────
 
     let content = std::fs::read_to_string(&log_path).unwrap_or_default();
-    let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
 
     let start = if let Some(n) = last { lines.len().saturating_sub(n) } else { 0 };
 
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     for line in &lines[start..] {
-        print_entry(&mut out, line, color);
+        if passes_filter(line, decision.as_deref(), action.as_deref()) {
+            print_entry(&mut out, line, color);
+        }
     }
     let _ = out.flush();
 
@@ -77,9 +92,142 @@ fn cmd_log(workspace: PathBuf, last: Option<usize>, follow: bool) -> i32 {
         let stdout = std::io::stdout();
         let mut out = std::io::BufWriter::new(stdout.lock());
         for line in buf.lines().filter(|l| !l.trim().is_empty()) {
-            print_entry(&mut out, line, color);
+            if passes_filter(line, decision.as_deref(), action.as_deref()) {
+                print_entry(&mut out, line, color);
+            }
         }
         let _ = out.flush();
+    }
+}
+
+/// Return true if `line` (a JSONL entry) passes the optional filters.
+fn passes_filter(line: &str, decision: Option<&str>, action: Option<&str>) -> bool {
+    if decision.is_none() && action.is_none() {
+        return true;
+    }
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+        return false;
+    };
+    if let Some(d) = decision {
+        if val["decision"].as_str() != Some(d) {
+            return false;
+        }
+    }
+    if let Some(a) = action {
+        if !val["action"].as_str().unwrap_or("").contains(a) {
+            return false;
+        }
+    }
+    true
+}
+
+// ── gate stats ────────────────────────────────────────────────────────────────
+
+fn cmd_stats(workspace: PathBuf) -> i32 {
+    let log_path = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.clone())
+        .join("insilo-gate.jsonl");
+
+    if !log_path.exists() {
+        eprintln!("insilo: gate log not found: {}", log_path.display());
+        return 1;
+    }
+
+    let content = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let entries: Vec<serde_json::Value> = content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+
+    if entries.is_empty() {
+        println!("Gate log is empty: {}", log_path.display());
+        return 0;
+    }
+
+    let total = entries.len();
+    let approved = entries.iter().filter(|e| e["decision"] == "approved").count();
+    let denied = total - approved;
+
+    // Count by action.
+    let mut action_counts: HashMap<&str, usize> = HashMap::new();
+    for e in &entries {
+        *action_counts.entry(e["action"].as_str().unwrap_or("?")).or_insert(0) += 1;
+    }
+    let mut action_vec: Vec<(&str, usize)> = action_counts.into_iter().collect();
+    action_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+
+    // Time span.
+    let first_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).min().unwrap_or(0);
+    let last_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).max().unwrap_or(0);
+
+    let color = std::io::stdout().is_terminal();
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+
+    // ── Header ────────────────────────────────────────────────────────────────
+    writeln_dim(&mut out, color, &format!("Audit log: {}", log_path.display()));
+    let _ = writeln!(out);
+
+    // ── Totals ────────────────────────────────────────────────────────────────
+    let _ = writeln!(out, "Total:     {total}");
+    let approved_pct = approved as f64 * 100.0 / total as f64;
+    let denied_pct = 100.0 - approved_pct;
+
+    if color {
+        let _ = writeln!(
+            out,
+            "  \x1b[32mApproved: {approved:<5}\x1b[0m  \x1b[2m({approved_pct:.1}%)\x1b[0m"
+        );
+        let _ = writeln!(
+            out,
+            "  \x1b[31mDenied:   {denied:<5}\x1b[0m  \x1b[2m({denied_pct:.1}%)\x1b[0m"
+        );
+    } else {
+        let _ = writeln!(out, "  Approved: {approved:<5}  ({approved_pct:.1}%)");
+        let _ = writeln!(out, "  Denied:   {denied:<5}  ({denied_pct:.1}%)");
+    }
+    let _ = writeln!(out);
+
+    // ── Per-action breakdown ──────────────────────────────────────────────────
+    let _ = writeln!(out, "Actions:");
+    let bar_width: usize = 28;
+    let max_action_len = action_vec.iter().map(|(a, _)| a.len()).max().unwrap_or(4);
+    let col = max_action_len.max(6);
+    for (action, count) in &action_vec {
+        let filled = count * bar_width / total;
+        let bar: String = "▓".repeat(filled) + &" ".repeat(bar_width - filled);
+        let pct = *count as f64 * 100.0 / total as f64;
+        if color {
+            let _ = writeln!(
+                out,
+                "  \x1b[1m{action:<col$}\x1b[0m  {count:>4}  \x1b[2m{bar}\x1b[0m  {pct:4.1}%"
+            );
+        } else {
+            let _ = writeln!(out, "  {action:<col$}  {count:>4}  {bar}  {pct:4.1}%");
+        }
+    }
+    let _ = writeln!(out);
+
+    // ── Time span ─────────────────────────────────────────────────────────────
+    let span_secs = last_ts.saturating_sub(first_ts);
+    let _ = writeln!(
+        out,
+        "Time span: {} → {} ({})",
+        fmt_unix_secs(first_ts),
+        fmt_unix_secs(last_ts),
+        fmt_duration_secs(span_secs),
+    );
+    let _ = out.flush();
+    0
+}
+
+fn writeln_dim(out: &mut impl Write, color: bool, s: &str) {
+    if color {
+        let _ = writeln!(out, "\x1b[2m{s}\x1b[0m");
+    } else {
+        let _ = writeln!(out, "{s}");
     }
 }
 
@@ -127,15 +275,16 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
     }
 }
 
+/// Return true if `line` passes the filter; used only when at least one filter is set.
+/// Already defined above as `passes_filter`.
+
 /// Format a Unix timestamp (seconds since epoch) as "YYYY-MM-DD HH:MM:SS UTC".
 ///
-/// Uses the civil date algorithm from Howard Hinnant's date library
-/// (public domain).
+/// Uses the civil date algorithm from Howard Hinnant's date library (public domain).
 fn fmt_unix_secs(ts: u64) -> String {
     let secs_of_day = (ts % 86400) as u32;
     let days = (ts / 86400) as i32;
 
-    // Civil date from days since epoch (Hinnant's algorithm).
     let z = days + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
     let doe = (z - era * 146097) as u32;
@@ -160,6 +309,20 @@ fn fmt_wait(ms: u64) -> String {
         format!("{ms}ms")
     } else {
         format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+/// Format a duration in seconds as "Xh Ym Zs".
+fn fmt_duration_secs(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}h {m}m {s}s")
+    } else if m > 0 {
+        format!("{m}m {s}s")
+    } else {
+        format!("{s}s")
     }
 }
 
@@ -201,6 +364,14 @@ mod tests {
     }
 
     #[test]
+    fn fmt_duration_secs_variants() {
+        assert_eq!(fmt_duration_secs(0), "0s");
+        assert_eq!(fmt_duration_secs(45), "45s");
+        assert_eq!(fmt_duration_secs(90), "1m 30s");
+        assert_eq!(fmt_duration_secs(3661), "1h 1m 1s");
+    }
+
+    #[test]
     fn print_entry_approved() {
         let line = r#"{"ts":1772352000,"action":"bash","details":"ls /tmp","decision":"approved","wait_ms":1234}"#;
         let mut buf: Vec<u8> = Vec::new();
@@ -231,9 +402,37 @@ mod tests {
     }
 
     #[test]
+    fn passes_filter_no_filter() {
+        assert!(passes_filter(r#"{"decision":"approved","action":"bash"}"#, None, None));
+    }
+
+    #[test]
+    fn passes_filter_decision_match() {
+        let line = r#"{"decision":"denied","action":"bash"}"#;
+        assert!(passes_filter(line, Some("denied"), None));
+        assert!(!passes_filter(line, Some("approved"), None));
+    }
+
+    #[test]
+    fn passes_filter_action_substring() {
+        let line = r#"{"decision":"approved","action":"file_delete"}"#;
+        assert!(passes_filter(line, None, Some("file")));
+        assert!(passes_filter(line, None, Some("delete")));
+        assert!(!passes_filter(line, None, Some("bash")));
+    }
+
+    #[test]
+    fn passes_filter_both() {
+        let line = r#"{"decision":"approved","action":"bash"}"#;
+        assert!(passes_filter(line, Some("approved"), Some("bash")));
+        assert!(!passes_filter(line, Some("denied"), Some("bash")));
+        assert!(!passes_filter(line, Some("approved"), Some("http")));
+    }
+
+    #[test]
     fn gate_log_missing_file_returns_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None);
         assert_ne!(result, 0);
     }
 
@@ -251,10 +450,7 @@ mod tests {
             ),
         )
         .unwrap();
-
-        // Redirect output by capturing via cmd_log.
-        // We can't easily capture stdout here, so just verify it returns 0.
-        let result = cmd_log(tmp.path().to_path_buf(), None, false);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None);
         assert_eq!(result, 0);
     }
 
@@ -270,7 +466,31 @@ mod tests {
             content.push('\n');
         }
         std::fs::write(&log_path, &content).unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false);
+        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false, None, None);
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn gate_stats_missing_file_returns_nonzero() {
+        let tmp = tempfile::tempdir().unwrap();
+        let result = cmd_stats(tmp.path().to_path_buf());
+        assert_ne!(result, 0);
+    }
+
+    #[test]
+    fn gate_stats_returns_zero_on_valid_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("insilo-gate.jsonl");
+        std::fs::write(
+            &log_path,
+            concat!(
+                r#"{"ts":1704067200,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#, "\n",
+                r#"{"ts":1704067260,"action":"bash","details":"echo hi","decision":"approved","wait_ms":200}"#, "\n",
+                r#"{"ts":1704067320,"action":"file_delete","details":"/tmp/x","decision":"denied","wait_ms":30000}"#, "\n",
+            ),
+        )
+        .unwrap();
+        let result = cmd_stats(tmp.path().to_path_buf());
         assert_eq!(result, 0);
     }
 }
