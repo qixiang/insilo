@@ -20,7 +20,7 @@
 //!  ╰──────────────────────────────────╯
 //!  ╭── y/⏎ Approve  n Deny  ↑↓ jk ───╮   ← help bar (3 lines)
 //!
-//! Key bindings: y/Enter approve, n deny, ↑↓/jk navigate, q/Esc deny-all+quit.
+//! Key bindings: y/Enter approve, n deny, ↑↓/jk navigate, PgUp/PgDn scroll detail, q/Esc deny-all+quit.
 
 use std::{
     collections::VecDeque,
@@ -66,11 +66,13 @@ pub fn format_elapsed(d: Duration) -> String {
 struct App {
     queue: SharedQueue,
     selected: usize,
+    /// Vertical scroll offset for the detail panel (reset on selection change).
+    detail_scroll: u16,
 }
 
 impl App {
     fn new(queue: SharedQueue) -> Self {
-        Self { queue, selected: 0 }
+        Self { queue, selected: 0, detail_scroll: 0 }
     }
 
     fn queue_len(&self) -> usize {
@@ -80,6 +82,7 @@ impl App {
     fn move_up(&mut self) {
         if self.selected > 0 {
             self.selected -= 1;
+            self.detail_scroll = 0;
         }
     }
 
@@ -87,7 +90,16 @@ impl App {
         let n = self.queue_len();
         if n > 0 && self.selected < n - 1 {
             self.selected += 1;
+            self.detail_scroll = 0;
         }
+    }
+
+    fn scroll_detail_up(&mut self) {
+        self.detail_scroll = self.detail_scroll.saturating_sub(1);
+    }
+
+    fn scroll_detail_down(&mut self) {
+        self.detail_scroll = self.detail_scroll.saturating_add(1);
     }
 
     /// Remove the focused item and send the decision.
@@ -104,6 +116,7 @@ impl App {
             if self.selected >= new_len && self.selected > 0 {
                 self.selected -= 1;
             }
+            self.detail_scroll = 0;
         }
     }
 
@@ -166,6 +179,8 @@ fn event_loop<W: std::io::Write>(
                     KeyCode::Char('n') => app.decide(false),
                     KeyCode::Up | KeyCode::Char('k') => app.move_up(),
                     KeyCode::Down | KeyCode::Char('j') => app.move_down(),
+                    KeyCode::PageUp => app.scroll_detail_up(),
+                    KeyCode::PageDown => app.scroll_detail_down(),
                     KeyCode::Char('q') | KeyCode::Esc => {
                         app.deny_all();
                         return Ok(());
@@ -185,7 +200,7 @@ fn render(f: &mut Frame, app: &App) {
     if q.is_empty() {
         render_idle(f, area);
     } else {
-        render_queue(f, area, &q, app.selected);
+        render_queue(f, area, &q, app.selected, app.detail_scroll);
     }
 }
 
@@ -225,7 +240,7 @@ fn render_idle(f: &mut Frame, area: Rect) {
     );
 }
 
-fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selected: usize) {
+fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selected: usize, detail_scroll: u16) {
     // ── Layout: list (40%) | detail panel (rest) | help bar (3 lines) ─────────
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -299,7 +314,8 @@ fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selecte
         let detail = Paragraph::new(req.details.as_str())
             .block(detail_block)
             .style(Style::default().fg(Color::Gray))
-            .wrap(Wrap { trim: false });
+            .wrap(Wrap { trim: false })
+            .scroll((detail_scroll, 0));
 
         f.render_widget(detail, chunks[1]);
     }
@@ -326,6 +342,8 @@ fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selecte
             Span::raw("Deny   "),
             Span::styled(" ↑↓ jk ", Style::default().fg(Color::Cyan)),
             Span::raw("Navigate   "),
+            Span::styled(" PgUp/Dn ", Style::default().fg(Color::Cyan)),
+            Span::raw("Scroll   "),
             Span::styled(" q ", Style::default().fg(Color::Yellow)),
             Span::raw("Quit (deny all)"),
         ]))
