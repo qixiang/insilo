@@ -19,11 +19,25 @@ pub struct ZoneClassifier {
     allow_hosts: Vec<String>,
     /// Allow Zone 2 (public web) traffic.
     zone2_enabled: bool,
+    /// When non-empty, Zone 2 is restricted to these hostnames (exact or suffix match).
+    /// Any public host not on this list is treated as Zone 3 (blocked).
+    /// Empty means unrestricted (any public host is Zone 2).
+    zone2_allow_domains: Vec<String>,
 }
 
 impl ZoneClassifier {
     pub fn new(allow_hosts: Vec<String>, zone2_enabled: bool) -> Self {
-        Self { allow_hosts, zone2_enabled }
+        Self { allow_hosts, zone2_enabled, zone2_allow_domains: Vec::new() }
+    }
+
+    /// Restrict Zone 2 to the specified domain allowlist.
+    ///
+    /// When the list is non-empty, public hosts that are not on the list (or a
+    /// suffix of a listed entry) are treated as Zone 3 and blocked.  Passing an
+    /// empty list (the default) leaves Zone 2 unrestricted.
+    pub fn with_zone2_allow_domains(mut self, domains: Vec<String>) -> Self {
+        self.zone2_allow_domains = domains;
+        self
     }
 
     /// Classify a request by host string (name or IP, with optional port).
@@ -64,7 +78,7 @@ impl ZoneClassifier {
             return Zone::Zone3;
         }
 
-        if self.zone2_enabled {
+        if self.zone2_enabled && self.is_zone2_domain(host) {
             Zone::Zone2
         } else {
             Zone::Zone3
@@ -79,7 +93,27 @@ impl ZoneClassifier {
         })
     }
 
+    /// Returns true if the hostname is allowed as a Zone 2 destination.
+    ///
+    /// When `zone2_allow_domains` is empty (the default), any hostname is
+    /// allowed.  When non-empty, the hostname must exactly match or be a
+    /// subdomain of a listed entry.
+    fn is_zone2_domain(&self, host: &str) -> bool {
+        if self.zone2_allow_domains.is_empty() {
+            return true;
+        }
+        let lower = host.to_ascii_lowercase();
+        self.zone2_allow_domains.iter().any(|d| {
+            let d = d.to_ascii_lowercase();
+            lower == d || lower.ends_with(&format!(".{d}"))
+        })
+    }
+
     /// Classify a resolved IP address.
+    ///
+    /// IP-addressed requests bypass the domain allowlist — they are either
+    /// internal (Zone 3) or public Zone 2.  The domain allowlist is
+    /// hostname-only because IPs have no domain name to match against.
     fn classify_ip(&self, ip: IpAddr) -> Zone {
         if is_internal_ip(ip) {
             Zone::Zone3
@@ -88,6 +122,11 @@ impl ZoneClassifier {
         } else {
             Zone::Zone3
         }
+    }
+
+    /// The Zone 2 domain allowlist (for display in banners / config show).
+    pub fn zone2_allow_domains(&self) -> &[String] {
+        &self.zone2_allow_domains
     }
 }
 
@@ -198,6 +237,81 @@ mod tests {
     fn zone3_when_zone2_disabled() {
         let c = ZoneClassifier::new(vec![], false);
         assert_eq!(c.classify_host("example.com"), Zone::Zone3);
+    }
+
+    // ── Zone 2 domain allowlist tests ─────────────────────────────────────────
+
+    fn classifier_with_z2_domains(z2_domains: &[&str]) -> ZoneClassifier {
+        ZoneClassifier::new(vec![], true)
+            .with_zone2_allow_domains(z2_domains.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn zone2_allowlist_empty_means_unrestricted() {
+        // No allowlist → any public host is Zone 2 (existing behavior).
+        let c = classifier_with_z2_domains(&[]);
+        assert_eq!(c.classify_host("example.com"), Zone::Zone2);
+        assert_eq!(c.classify_host("pypi.org"), Zone::Zone2);
+    }
+
+    #[test]
+    fn zone2_allowlist_exact_match_allowed() {
+        let c = classifier_with_z2_domains(&["pypi.org"]);
+        assert_eq!(c.classify_host("pypi.org"), Zone::Zone2);
+        assert_eq!(c.classify_host("pypi.org:443"), Zone::Zone2);
+    }
+
+    #[test]
+    fn zone2_allowlist_subdomain_allowed() {
+        let c = classifier_with_z2_domains(&["pypi.org"]);
+        assert_eq!(c.classify_host("files.pythonhosted.org"), Zone::Zone3); // different domain
+        // subdomain of listed entry IS allowed
+        let c2 = classifier_with_z2_domains(&["python.org"]);
+        assert_eq!(c2.classify_host("docs.python.org"), Zone::Zone2);
+    }
+
+    #[test]
+    fn zone2_allowlist_unlisted_domain_blocked() {
+        let c = classifier_with_z2_domains(&["pypi.org", "github.com"]);
+        assert_eq!(c.classify_host("example.com"), Zone::Zone3);
+        assert_eq!(c.classify_host("evil.example.com"), Zone::Zone3);
+    }
+
+    #[test]
+    fn zone2_allowlist_does_not_affect_zone1() {
+        // Zone 1 allow_hosts bypass the Zone 2 allowlist entirely.
+        let c = ZoneClassifier::new(vec!["api.anthropic.com".to_string()], true)
+            .with_zone2_allow_domains(vec!["pypi.org".to_string()]);
+        assert_eq!(c.classify_host("api.anthropic.com"), Zone::Zone1);
+    }
+
+    #[test]
+    fn zone2_allowlist_does_not_affect_zone3() {
+        // Internal IPs are still Zone 3 even if zone2_allow_domains is set.
+        let c = classifier_with_z2_domains(&["10.0.0.1"]); // even if listed, IP rules win
+        assert_eq!(c.classify_host("10.0.0.1"), Zone::Zone3);
+    }
+
+    #[test]
+    fn zone2_allowlist_case_insensitive() {
+        let c = classifier_with_z2_domains(&["PYPI.ORG"]);
+        assert_eq!(c.classify_host("pypi.org"), Zone::Zone2);
+        assert_eq!(c.classify_host("PyPi.Org"), Zone::Zone2);
+    }
+
+    #[test]
+    fn zone2_allowlist_zone2_disabled_still_blocks() {
+        // zone2_enabled=false overrides the allowlist — nothing is Zone 2.
+        let c = ZoneClassifier::new(vec![], false)
+            .with_zone2_allow_domains(vec!["pypi.org".to_string()]);
+        assert_eq!(c.classify_host("pypi.org"), Zone::Zone3);
+    }
+
+    #[test]
+    fn zone2_allowlist_accessor() {
+        let domains = vec!["pypi.org".to_string(), "github.com".to_string()];
+        let c = ZoneClassifier::new(vec![], true).with_zone2_allow_domains(domains.clone());
+        assert_eq!(c.zone2_allow_domains(), domains.as_slice());
     }
 
     #[test]

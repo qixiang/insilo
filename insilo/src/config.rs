@@ -41,6 +41,12 @@ pub struct NetworkSection {
     pub zone2_enabled: bool,
     /// Zone 1 hostnames (full access + secret injection).
     pub allow_hosts: Vec<String>,
+    /// Zone 2 domain allowlist.  When non-empty, Zone 2 (public web) traffic
+    /// is restricted to these hostnames (exact or subdomain match).  Any
+    /// public host not on the list is blocked (treated as Zone 3).
+    /// When empty (the default), any public hostname is allowed in Zone 2.
+    #[serde(default)]
+    pub zone2_allow_domains: Vec<String>,
     /// Maximum number of Zone 2 requests allowed per session.
     /// Requests beyond this limit receive 429 Too Many Requests.
     /// `None` (the default) imposes no limit.
@@ -58,6 +64,7 @@ impl Default for NetworkSection {
         Self {
             zone2_enabled: true,
             allow_hosts: Vec::new(),
+            zone2_allow_domains: Vec::new(),
             zone2_max_requests: None,
             zone2_max_bytes: None,
         }
@@ -271,6 +278,22 @@ mod tests {
         let s = cfg.to_toml();
         let cfg2: Config = toml::from_str(&s).unwrap();
         assert_eq!(cfg2.secrets.get("ANTHROPIC_API_KEY"), cfg.secrets.get("ANTHROPIC_API_KEY"));
+    }
+
+    #[test]
+    fn zone2_allow_domains_round_trips() {
+        let toml_str = "[sandbox]\nworkspace = \".\"\n[network]\nzone2_enabled = true\nallow_hosts = []\nzone2_allow_domains = [\"pypi.org\", \"github.com\"]\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.network.zone2_allow_domains, vec!["pypi.org", "github.com"]);
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.network.zone2_allow_domains, cfg.network.zone2_allow_domains);
+    }
+
+    #[test]
+    fn zone2_allow_domains_defaults_to_empty() {
+        let cfg = Config::default_config();
+        assert!(cfg.network.zone2_allow_domains.is_empty());
     }
 
     #[test]

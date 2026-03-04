@@ -244,7 +244,8 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let classifier = ZoneClassifier::new(
         cfg.network.allow_hosts.clone(),
         cfg.network.zone2_enabled,
-    );
+    )
+    .with_zone2_allow_domains(cfg.network.zone2_allow_domains.clone());
 
     let namespace_enabled = cfg.security.network_namespace;
 
@@ -472,11 +473,23 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16) {
     // Zone 2 — GET/HEAD only public web.
     if cfg.network.zone2_enabled {
         let mut z2_extras: Vec<String> = Vec::new();
+        if !cfg.network.zone2_allow_domains.is_empty() {
+            let n = cfg.network.zone2_allow_domains.len();
+            let visible: Vec<&str> =
+                cfg.network.zone2_allow_domains.iter().map(String::as_str).take(3).collect();
+            let suffix = if n > 3 { format!("+{} more", n - 3) } else { String::new() };
+            let list = if suffix.is_empty() {
+                visible.join(", ")
+            } else {
+                format!("{}, {suffix}", visible.join(", "))
+            };
+            z2_extras.push(format!("allowlist: {list}"));
+        }
         if let Some(n) = cfg.network.zone2_max_requests {
             z2_extras.push(format!("max {n} requests"));
         }
         if let Some(b) = cfg.network.zone2_max_bytes {
-            z2_extras.push(format!("max {} bytes", b));
+            z2_extras.push(format!("max {b} bytes"));
         }
         let z2_extra = if z2_extras.is_empty() {
             String::new()
@@ -901,6 +914,7 @@ mod tests {
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
+                zone2_allow_domains: vec![],
                 zone2_max_requests: None,
                 zone2_max_bytes: None,
             },
@@ -933,7 +947,7 @@ mod tests {
         use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
         let cfg = Config {
             sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp") },
-            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], zone2_max_requests: None, zone2_max_bytes: None },
+            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: Default::default(),
             security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
             gate: GateSection {

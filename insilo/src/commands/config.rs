@@ -197,7 +197,7 @@ mod tests {
     fn base_cfg() -> Config {
         Config {
             sandbox: SandboxSection { workspace: std::env::temp_dir() },
-            network: NetworkSection { zone2_enabled: true, allow_hosts: vec![], zone2_max_requests: None, zone2_max_bytes: None },
+            network: NetworkSection { zone2_enabled: true, allow_hosts: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: HashMap::new(),
             security: SecuritySection {
                 seccomp: true,

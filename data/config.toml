@@ -4,6 +4,10 @@ workspace = "."
 [network]
 zone2_enabled = true
 allow_hosts = []
+# Zone 2 domain allowlist.  When non-empty, Zone 2 traffic is restricted to
+# these hostnames (exact or subdomain match).  Unlisted public hosts are blocked.
+# When omitted or empty, any public hostname is allowed in Zone 2.
+# zone2_allow_domains = ["pypi.org", "docs.python.org", "github.com"]
 # Per-session Zone 2 limits.  The agent receives 429 once either threshold is crossed.
 # zone2_max_requests = 200        # max number of Zone 2 HTTP requests per session
 # zone2_max_bytes = 52428800      # max cumulative response bytes (default: 50 MB shown)
