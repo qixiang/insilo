@@ -147,6 +147,14 @@ pub enum ProxySubcommand {
         #[arg(long, value_name = "PATTERN")]
         host: Option<String>,
 
+        /// Filter entries whose path contains this substring
+        #[arg(long, value_name = "PATTERN")]
+        path: Option<String>,
+
+        /// Filter entries by HTTP method (GET, POST, …)
+        #[arg(short, long, value_name = "METHOD")]
+        method: Option<String>,
+
         /// Follow new entries as they are appended (like tail -f)
         #[arg(short, long)]
         follow: bool,
@@ -322,12 +330,14 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "log"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { workspace, last, zone, blocked, host, follow } => {
+                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, follow } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(zone.is_none());
                     assert!(!blocked);
                     assert!(host.is_none());
+                    assert!(path.is_none());
+                    assert!(method.is_none());
                     assert!(!follow);
                 }
                 other => panic!("expected Log, got {other:?}"),

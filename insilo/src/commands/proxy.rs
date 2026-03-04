@@ -12,8 +12,8 @@ use crate::cli::{ProxyArgs, ProxySubcommand};
 
 pub fn proxy(args: ProxyArgs) -> i32 {
     match args.subcommand {
-        ProxySubcommand::Log { workspace, last, zone, blocked, host, follow } => {
-            cmd_log(workspace, last, zone, blocked, host.as_deref(), follow)
+        ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, follow } => {
+            cmd_log(workspace, last, zone, blocked, host.as_deref(), path.as_deref(), method.as_deref(), follow)
         }
         ProxySubcommand::Stats { workspace } => cmd_stats(workspace),
     }
@@ -165,6 +165,8 @@ fn cmd_log(
     zone_filter: Option<u8>,
     blocked_only: bool,
     host_filter: Option<&str>,
+    path_filter: Option<&str>,
+    method_filter: Option<&str>,
     follow: bool,
 ) -> i32 {
     let log_path = workspace
@@ -191,7 +193,7 @@ fn cmd_log(
     let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
     let start = if let Some(n) = last { lines.len().saturating_sub(n) } else { 0 };
     for line in &lines[start..] {
-        if passes_filter(line, zone_filter, blocked_only, host_filter) {
+        if passes_filter(line, zone_filter, blocked_only, host_filter, path_filter, method_filter) {
             if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
                 print_entry(&entry, color);
             }
@@ -221,7 +223,7 @@ fn cmd_log(
         byte_pos = file_len;
 
         for line in buf.lines().filter(|l| !l.trim().is_empty()) {
-            if passes_filter(line, zone_filter, blocked_only, host_filter) {
+            if passes_filter(line, zone_filter, blocked_only, host_filter, path_filter, method_filter) {
                 if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
                     print_entry(&entry, color);
                 }
@@ -235,6 +237,8 @@ fn passes_filter(
     zone_filter: Option<u8>,
     blocked_only: bool,
     host_filter: Option<&str>,
+    path_filter: Option<&str>,
+    method_filter: Option<&str>,
 ) -> bool {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
         return false;
@@ -248,8 +252,18 @@ fn passes_filter(
         return false;
     }
     if let Some(pat) = host_filter {
-        let host = val["host"].as_str().unwrap_or("");
-        if !host.contains(pat) {
+        if !val["host"].as_str().unwrap_or("").contains(pat) {
+            return false;
+        }
+    }
+    if let Some(pat) = path_filter {
+        if !val["path"].as_str().unwrap_or("").contains(pat) {
+            return false;
+        }
+    }
+    if let Some(m) = method_filter {
+        let entry_method = val["method"].as_str().unwrap_or("");
+        if !entry_method.eq_ignore_ascii_case(m) {
             return false;
         }
     }
@@ -334,49 +348,67 @@ mod tests {
     #[test]
     fn log_missing_file_returns_nonzero() {
         let dir = tempfile::tempdir().unwrap();
-        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, false, None, false), 0);
+        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, false), 0);
     }
 
     #[test]
     fn log_prints_all_entries() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, false), 0);
     }
 
     #[test]
     fn log_filter_zone() {
         let dir = write_log(&[REQ, BLK, Z2]);
         // Just confirm it returns 0; output is to stdout (not captured in unit tests).
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(1), false, None, false), 0);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(3), false, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(1), false, None, None, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(3), false, None, None, None, false), 0);
     }
 
     #[test]
     fn log_filter_blocked() {
         let dir = write_log(&[REQ, BLK]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, true, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, true, None, None, None, false), 0);
     }
 
     #[test]
     fn log_last_n() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(1), None, false, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(1), None, false, None, None, None, false), 0);
     }
 
     #[test]
     fn log_filter_host_substring() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("anthropic"), false), 0);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("nonexistent.host"), false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("anthropic"), None, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("nonexistent.host"), None, None, false), 0);
     }
 
     #[test]
     fn passes_filter_host() {
         let json = r#"{"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1","status":200,"bytes":0,"duration_ms":1}"#;
-        assert!(passes_filter(json, None, false, None));
-        assert!(passes_filter(json, None, false, Some("anthropic")));
-        assert!(passes_filter(json, None, false, Some("api.anthropic.com")));
-        assert!(!passes_filter(json, None, false, Some("openai")));
+        assert!(passes_filter(json, None, false, None, None, None));
+        assert!(passes_filter(json, None, false, Some("anthropic"), None, None));
+        assert!(passes_filter(json, None, false, Some("api.anthropic.com"), None, None));
+        assert!(!passes_filter(json, None, false, Some("openai"), None, None));
+    }
+
+    #[test]
+    fn passes_filter_path() {
+        let json = r#"{"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1/messages","status":200,"bytes":0,"duration_ms":1}"#;
+        assert!(passes_filter(json, None, false, None, Some("/v1"), None));
+        assert!(passes_filter(json, None, false, None, Some("messages"), None));
+        assert!(!passes_filter(json, None, false, None, Some("/v2"), None));
+    }
+
+    #[test]
+    fn passes_filter_method() {
+        let json_get = r#"{"ts":1,"zone":2,"method":"GET","host":"example.com","path":"/","status":200,"bytes":0,"duration_ms":1}"#;
+        let json_post = r#"{"ts":2,"zone":1,"method":"POST","host":"api.anthropic.com","path":"/v1/messages","status":200,"bytes":0,"duration_ms":1}"#;
+        assert!(passes_filter(json_get, None, false, None, None, Some("GET")));
+        assert!(passes_filter(json_get, None, false, None, None, Some("get")));  // case-insensitive
+        assert!(!passes_filter(json_get, None, false, None, None, Some("POST")));
+        assert!(passes_filter(json_post, None, false, None, None, Some("POST")));
     }
 
     #[test]
