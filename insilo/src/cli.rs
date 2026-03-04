@@ -23,6 +23,15 @@ pub enum Command {
     Gate(GateArgs),
     /// Proxy access log management
     Proxy(ProxyArgs),
+    /// Check system requirements (kernel, capabilities, required binaries)
+    Doctor(DoctorArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct DoctorArgs {
+    /// Config file path (checks workspace path when provided)
+    #[arg(short, long, value_name = "FILE")]
+    pub config: Option<std::path::PathBuf>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -363,6 +372,26 @@ mod tests {
                 other => panic!("expected Stats, got {other:?}"),
             },
             _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_doctor_no_args() {
+        let cli = Cli::parse_from(["insilo", "doctor"]);
+        match cli.command {
+            Command::Doctor(a) => assert!(a.config.is_none()),
+            _ => panic!("expected Doctor"),
+        }
+    }
+
+    #[test]
+    fn parse_doctor_with_config() {
+        let cli = Cli::parse_from(["insilo", "doctor", "--config", "/tmp/insilo.toml"]);
+        match cli.command {
+            Command::Doctor(a) => {
+                assert_eq!(a.config.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
+            }
+            _ => panic!("expected Doctor"),
         }
     }
 }

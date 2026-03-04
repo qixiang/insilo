@@ -24,6 +24,7 @@ fn main() {
         Command::Config(args) => commands::config::config(args.subcommand),
         Command::Gate(args) => commands::gate::gate(args),
         Command::Proxy(args) => commands::proxy::proxy(args),
+        Command::Doctor(args) => commands::doctor::doctor(args.config.as_ref()),
     };
     std::process::exit(exit_code);
 }
