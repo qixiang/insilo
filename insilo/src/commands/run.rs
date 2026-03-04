@@ -63,6 +63,7 @@ impl McpJsonGuard {
         timeout_secs: Option<u64>,
         auto_rules: &[crate::config::GateAutoApproveRule],
         max_calls_per_minute: Option<u32>,
+        auto_deny_rules: &[crate::config::GateAutoApproveRule],
     ) -> anyhow::Result<Self> {
         let workspace_canon =
             workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
@@ -85,9 +86,11 @@ impl McpJsonGuard {
         }
 
         // Build the env block for the MCP server entry.
-        // INSILO_GATE_LOG          — where the gate appends its JSONL audit log.
-        // INSILO_GATE_TIMEOUT_SECS — auto-deny after N seconds (omitted = wait forever).
-        // INSILO_GATE_AUTO_RULES   — JSON array of {action, pattern?} auto-approve rules.
+        // INSILO_GATE_LOG             — where the gate appends its JSONL audit log.
+        // INSILO_GATE_TIMEOUT_SECS    — auto-deny after N seconds (omitted = wait forever).
+        // INSILO_GATE_AUTO_RULES      — JSON array of {action, pattern?} auto-approve rules.
+        // INSILO_GATE_RATE_LIMIT      — max non-auto calls per minute.
+        // INSILO_GATE_AUTO_DENY_RULES — JSON array of {action, pattern?} auto-deny rules.
         let mut env = serde_json::Map::new();
         env.insert(
             "INSILO_GATE_LOG".into(),
@@ -109,6 +112,12 @@ impl McpJsonGuard {
             env.insert(
                 "INSILO_GATE_RATE_LIMIT".into(),
                 serde_json::Value::String(limit.to_string()),
+            );
+        }
+        if !auto_deny_rules.is_empty() {
+            env.insert(
+                "INSILO_GATE_AUTO_DENY_RULES".into(),
+                serde_json::Value::String(serde_json::to_string(auto_deny_rules)?),
             );
         }
 
@@ -274,6 +283,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             cfg.gate.timeout_secs,
             &cfg.gate.auto_approve,
             cfg.gate.max_calls_per_minute,
+            &cfg.gate.auto_deny,
         )?);
         info!(binary = %gate_bin.display(), "gate: enabled");
     } else {

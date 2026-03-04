@@ -24,6 +24,15 @@ enabled = false
 # Rate limit: auto-deny calls that exceed this many per minute (auto-approved
 # calls are excluded from the count).  Default: no limit.
 # max_calls_per_minute = 60
+# Auto-deny rules: requests whose action matches exactly (and whose details
+# contain the optional pattern) are denied without human input, but still
+# logged.  Checked after auto-approve (so approve takes priority) but before
+# rate limiting.
+# [[gate.auto_deny]]
+# action = "file_delete"        # deny all file_delete calls
+# [[gate.auto_deny]]
+# action = "bash"
+# pattern = "rm -rf"            # deny bash calls containing "rm -rf"
 
 [security]
 seccomp = true

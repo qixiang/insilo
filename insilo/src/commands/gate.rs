@@ -151,6 +151,8 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let denied = total - approved;
     let auto_approved =
         entries.iter().filter(|e| e["auto"].as_bool() == Some(true)).count();
+    let auto_denied =
+        entries.iter().filter(|e| e["auto_deny"].as_bool() == Some(true)).count();
     let rate_limited =
         entries.iter().filter(|e| e["rate_limited"].as_bool() == Some(true)).count();
 
@@ -184,10 +186,18 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     } else {
         String::new()
     };
-    let rl_suffix = if rate_limited > 0 {
-        format!("  ({rate_limited} rate-limited)")
-    } else {
+    let denied_suffixes: Vec<String> = [
+        (auto_denied, "auto-denied"),
+        (rate_limited, "rate-limited"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, label)| format!("{n} {label}"))
+    .collect();
+    let rl_suffix = if denied_suffixes.is_empty() {
         String::new()
+    } else {
+        format!("  ({})", denied_suffixes.join(", "))
     };
     if color {
         let _ = writeln!(
@@ -267,11 +277,15 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
         detail_line.to_owned()
     };
 
-    // Auto-approved → "AUTO    " (cyan); rate-limited → "RATELIM" (magenta); others as-is.
+    // Auto-approved → "AUTO" (cyan); auto-denied → "AUTODENY" (yellow);
+    // rate-limited → "RATELIM" (magenta); others as-is.
     let is_auto = val["auto"].as_bool() == Some(true);
+    let is_auto_deny = val["auto_deny"].as_bool() == Some(true);
     let is_rate_limited = val["rate_limited"].as_bool() == Some(true);
     let decision_label = if is_auto {
         "AUTO"
+    } else if is_auto_deny {
+        "AUTODENY"
     } else if is_rate_limited {
         "RATELIM"
     } else {
@@ -287,6 +301,8 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
             } else {
                 format!("\x1b[32m{decision_padded}\x1b[0m") // green for human-approved
             }
+        } else if is_auto_deny {
+            format!("\x1b[33m{decision_padded}\x1b[0m") // yellow for auto-deny
         } else if is_rate_limited {
             format!("\x1b[35m{decision_padded}\x1b[0m") // magenta for rate-limited
         } else {
@@ -520,5 +536,25 @@ mod tests {
         .unwrap();
         let result = cmd_stats(tmp.path().to_path_buf());
         assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn print_entry_auto_deny() {
+        let line = r#"{"ts":1772352000,"action":"file_delete","details":"/etc/passwd","decision":"denied","wait_ms":0,"auto_deny":true}"#;
+        let mut buf: Vec<u8> = Vec::new();
+        print_entry(&mut buf, line, false);
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.contains("AUTODENY"));
+        assert!(out.contains("file_delete"));
+        assert!(out.contains("/etc/passwd"));
+    }
+
+    #[test]
+    fn passes_filter_auto_deny_decision() {
+        // auto_deny entries have decision="denied" and auto_deny=true.
+        // They should be visible under --decision denied.
+        let line = r#"{"ts":1,"action":"file_delete","details":"/x","decision":"denied","wait_ms":0,"auto_deny":true}"#;
+        assert!(passes_filter(line, Some("denied"), None));
+        assert!(!passes_filter(line, Some("approved"), None));
     }
 }

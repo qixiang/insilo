@@ -107,7 +107,7 @@ fn tool_schema() -> Value {
 
 // ── Auto-approve rules ────────────────────────────────────────────────────────
 
-/// A single auto-approve rule read from `INSILO_GATE_AUTO_RULES`.
+/// A single auto-approve or auto-deny rule read from an env var.
 #[derive(Debug, Clone, Deserialize)]
 struct AutoApproveRule {
     action: String,
@@ -130,6 +130,14 @@ fn read_auto_rules() -> Vec<AutoApproveRule> {
         .unwrap_or_default()
 }
 
+/// Parse auto-deny rules from the `INSILO_GATE_AUTO_DENY_RULES` env var (JSON array).
+fn read_auto_deny_rules() -> Vec<AutoApproveRule> {
+    std::env::var("INSILO_GATE_AUTO_DENY_RULES")
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
 // ── Gate decision type ────────────────────────────────────────────────────────
 
 /// How a gate request was resolved.  Used by `append_log_entry` to produce
@@ -140,6 +148,8 @@ enum GateDecision {
     Human(bool),
     /// Matched an auto-approve rule — always approved.
     Auto,
+    /// Matched an auto-deny rule — always denied.
+    AutoDeny,
     /// Exceeded the per-minute rate limit — always denied.
     RateLimited,
 }
@@ -154,8 +164,9 @@ impl GateDecision {
 
 /// Build an approver closure that (in order):
 /// 1. Checks `auto_rules` — if matched, approves immediately without queuing.
-/// 2. Checks the sliding-window rate limit — if exceeded, denies immediately.
-/// 3. Pushes the request onto the shared TUI queue and blocks until the
+/// 2. Checks `auto_deny_rules` — if matched, denies immediately without queuing.
+/// 3. Checks the sliding-window rate limit — if exceeded, denies immediately.
+/// 4. Pushes the request onto the shared TUI queue and blocks until the
 ///    operator responds (or the TUI exits, or the per-request timeout fires).
 fn make_queue_approver(
     queue: SharedQueue,
@@ -164,6 +175,7 @@ fn make_queue_approver(
     timeout: Option<Duration>,
     auto_rules: Vec<AutoApproveRule>,
     rate_limit: Option<u32>,
+    auto_deny_rules: Vec<AutoApproveRule>,
 ) -> impl Fn(&str, &str) -> Result<bool> {
     let counter = Arc::new(AtomicU64::new(0));
     // Sliding window of call timestamps for rate limiting.
@@ -176,6 +188,14 @@ fn make_queue_approver(
             if rule.matches(action, details) {
                 append_log_entry(&log, action, details, GateDecision::Auto, Instant::now());
                 return Ok(true);
+            }
+        }
+
+        // ── Auto-deny fast path (checked after auto-approve) ──────────────
+        for rule in &auto_deny_rules {
+            if rule.matches(action, details) {
+                append_log_entry(&log, action, details, GateDecision::AutoDeny, Instant::now());
+                return Ok(false);
             }
         }
 
@@ -289,6 +309,7 @@ fn append_log_entry(
     });
     match decision {
         GateDecision::Auto => { entry["auto"] = serde_json::Value::Bool(true); }
+        GateDecision::AutoDeny => { entry["auto_deny"] = serde_json::Value::Bool(true); }
         GateDecision::RateLimited => { entry["rate_limited"] = serde_json::Value::Bool(true); }
         GateDecision::Human(_) => {}
     }
@@ -425,6 +446,7 @@ fn main() -> Result<()> {
     let timeout = read_timeout();
     let auto_rules = read_auto_rules();
     let rate_limit = read_rate_limit();
+    let auto_deny_rules = read_auto_deny_rules();
 
     // Spawn the ratatui TUI on a background thread.
     // It draws on /dev/tty (independent of the MCP stdin/stdout pipes).
@@ -446,6 +468,7 @@ fn main() -> Result<()> {
         timeout,
         auto_rules,
         rate_limit,
+        auto_deny_rules,
     );
     let mcp_result = run(io::stdin().lock(), &mut io::stdout().lock(), approver);
 
@@ -665,6 +688,7 @@ mod tests {
             Some(Duration::from_millis(1)),
             vec![],
             None,
+            vec![],
         );
         let result = approver("bash", "rm -rf /").unwrap();
         assert!(!result, "should be denied by timeout");
@@ -677,7 +701,7 @@ mod tests {
     fn make_approver_with_rules(rules: Vec<AutoApproveRule>) -> impl Fn(&str, &str) -> Result<bool> {
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         let running = Arc::new(AtomicBool::new(true));
-        make_queue_approver(Arc::clone(&queue), running, None, None, rules, None)
+        make_queue_approver(Arc::clone(&queue), running, None, None, rules, None, vec![])
     }
 
     #[test]
@@ -719,6 +743,7 @@ mod tests {
             None,
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
             None,
+            vec![],
         );
         // Auto-approve bypasses the running check entirely.
         assert!(approver("read_file", "/workspace/file.rs").unwrap());
@@ -743,6 +768,7 @@ mod tests {
             None,
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
             None,
+            vec![],
         );
 
         let result = approver("read_file", "/workspace/main.rs").unwrap();
@@ -786,6 +812,7 @@ mod tests {
             None,
             vec![],
             Some(1), // 1 call per minute
+            vec![],
         );
         // First call: under limit → reaches the queue path → running=false → error.
         let r1 = approver("bash", "ls /tmp");
@@ -809,6 +836,7 @@ mod tests {
             None,
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
             Some(1), // tight limit
+            vec![],
         );
         // 3 auto-approved calls; none count against the rate limit.
         for _ in 0..3 {
@@ -837,5 +865,97 @@ mod tests {
         assert_eq!(entry["decision"], "denied");
         assert_eq!(entry["rate_limited"], true);
         assert!(entry["auto"].is_null(), "auto field absent for rate-limited entries");
+    }
+
+    // ── Auto-deny rule tests ──────────────────────────────────────────────────
+
+    fn make_approver_with_deny_rules(
+        deny_rules: Vec<AutoApproveRule>,
+    ) -> impl Fn(&str, &str) -> Result<bool> {
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(false)); // running=false: non-matching falls to error
+        make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, deny_rules)
+    }
+
+    #[test]
+    fn auto_deny_action_only_denies_any_details() {
+        let approver = make_approver_with_deny_rules(vec![AutoApproveRule {
+            action: "file_delete".into(),
+            pattern: None,
+        }]);
+        // Matched rule → denied immediately (Ok(false)), not an error.
+        assert!(!approver("file_delete", "/etc/passwd").unwrap());
+        assert!(!approver("file_delete", "").unwrap());
+        // Non-matching action → reaches queue path → running=false → error.
+        assert!(approver("bash", "ls").is_err());
+    }
+
+    #[test]
+    fn auto_deny_with_pattern_must_match_details() {
+        // Verify AutoApproveRule::matches for deny logic (same struct reused).
+        let rule = AutoApproveRule { action: "bash".into(), pattern: Some("rm -rf".into()) };
+        assert!(rule.matches("bash", "rm -rf /"));
+        assert!(!rule.matches("bash", "ls /tmp"), "pattern absent");
+        assert!(!rule.matches("file_delete", "rm -rf /"), "action mismatch");
+    }
+
+    #[test]
+    fn auto_approve_takes_priority_over_auto_deny() {
+        // A request matching both approve and deny rules must be approved.
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(false));
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            None,
+            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+        );
+        // Auto-approve is checked first, so this must be approved not denied.
+        assert!(approver("read_file", "/workspace/main.rs").unwrap());
+    }
+
+    #[test]
+    fn auto_deny_writes_auto_deny_true_to_log() {
+        let log_file = tempfile::NamedTempFile::new().unwrap();
+        let log_path = log_file.path().to_path_buf();
+        let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
+
+        append_log_entry(
+            &log,
+            "file_delete",
+            "/etc/passwd",
+            GateDecision::AutoDeny,
+            Instant::now(),
+        );
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        let entry: Value = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(entry["action"], "file_delete");
+        assert_eq!(entry["decision"], "denied");
+        assert_eq!(entry["auto_deny"], true);
+        assert!(entry["auto"].is_null(), "auto field absent for auto-deny entries");
+        assert!(entry["rate_limited"].is_null(), "rate_limited absent for auto-deny entries");
+    }
+
+    #[test]
+    fn auto_deny_bypasses_queue() {
+        // Auto-deny should not push to the queue even when running=true.
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(true));
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![],
+            None,
+            vec![AutoApproveRule { action: "file_delete".into(), pattern: None }],
+        );
+        let result = approver("file_delete", "/etc/shadow").unwrap();
+        assert!(!result, "auto-deny must return false");
+        assert!(queue.lock().unwrap().is_empty(), "queue must remain empty");
     }
 }

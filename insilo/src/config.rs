@@ -123,6 +123,15 @@ pub struct GateSection {
     /// `None` (the default) imposes no rate limit.
     #[serde(default)]
     pub max_calls_per_minute: Option<u32>,
+    /// Rules for auto-denying requests without human input.  Each rule
+    /// specifies an `action` (exact match) and an optional `pattern`
+    /// (substring match on details).  Matched requests are logged with
+    /// `"auto_deny": true` and immediately denied.
+    ///
+    /// Auto-deny is checked *after* auto-approve but *before* rate limiting,
+    /// so a request that matches both an approve and a deny rule is approved.
+    #[serde(default)]
+    pub auto_deny: Vec<GateAutoApproveRule>,
 }
 
 impl Default for GateSection {
@@ -132,6 +141,7 @@ impl Default for GateSection {
             timeout_secs: None,
             auto_approve: Vec::new(),
             max_calls_per_minute: None,
+            auto_deny: Vec::new(),
         }
     }
 }
@@ -256,5 +266,24 @@ mod tests {
         let toml_str = "[sandbox]\nworkspace = \"/tmp/myproject\"\n";
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.sandbox.workspace, PathBuf::from("/tmp/myproject"));
+    }
+
+    #[test]
+    fn gate_auto_deny_round_trips() {
+        let toml_str = concat!(
+            "[sandbox]\nworkspace = \".\"\n[gate]\nenabled = true\n",
+            "[[gate.auto_deny]]\naction = \"file_delete\"\n",
+            "[[gate.auto_deny]]\naction = \"bash\"\npattern = \"rm -rf\"\n",
+        );
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.gate.auto_deny.len(), 2);
+        assert_eq!(cfg.gate.auto_deny[0].action, "file_delete");
+        assert!(cfg.gate.auto_deny[0].pattern.is_none());
+        assert_eq!(cfg.gate.auto_deny[1].action, "bash");
+        assert_eq!(cfg.gate.auto_deny[1].pattern.as_deref(), Some("rm -rf"));
+        // Round-trip through TOML.
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.gate.auto_deny.len(), 2);
     }
 }
