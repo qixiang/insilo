@@ -1,19 +1,26 @@
 //! Ratatui TUI for insilo-gate.
 //!
-//! Runs on a background thread and draws on `/dev/tty` (the operator's
-//! terminal).  stdin/stdout are used exclusively for MCP JSON-RPC.
+//! Runs on a background thread and draws on `/dev/tty`.  When stdin is a pipe,
+//! crossterm automatically uses `/dev/tty` for keyboard events too, so there is
+//! no interference with the MCP JSON-RPC loop on the main thread.
 //!
-//! When stdin is not a tty (i.e. it's a pipe), crossterm automatically opens
-//! `/dev/tty` for its own event reading, so `event::poll()` / `event::read()`
-//! receive keyboard events from the terminal, not from the MCP pipe.
+//! Layout (when requests are pending)
+//! ────────────────────────────────────
+//!  ╭── insilo-gate · N pending ─────────╮
+//!  │  ▸ bash                just now  │   ← compact list (40% height)
+//!  │    rm -rf /tmp/build             │
+//!  │    file_delete            5s ago │
+//!  │    /home/user/x                  │
+//!  ╰──────────────────────────────────╯
+//!  ╭── bash · just now ───────────────╮
+//!  │  rm -rf /tmp/build               │   ← full-text detail panel
+//!  │                                  │     (word-wrapped, expandable)
+//!  │  Removes build artefacts before  │
+//!  │  a fresh compile.                │
+//!  ╰──────────────────────────────────╯
+//!  ╭── y/⏎ Approve  n Deny  ↑↓ jk ───╮   ← help bar (3 lines)
 //!
-//! Key bindings
-//! ────────────
-//!   y / Enter  Approve focused request
-//!   n          Deny focused request
-//!   ↑ / k      Move selection up
-//!   ↓ / j      Move selection down
-//!   q / Esc    Deny all pending requests and exit
+//! Key bindings: y/Enter approve, n deny, ↑↓/jk navigate, q/Esc deny-all+quit.
 
 use std::{
     collections::VecDeque,
@@ -36,10 +43,23 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph, Wrap},
 };
 
 use crate::{PendingRequest, SharedQueue};
+
+// ── Elapsed-time formatting ───────────────────────────────────────────────────
+
+pub fn format_elapsed(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 10 {
+        "just now".to_owned()
+    } else if secs < 60 {
+        format!("{secs}s ago")
+    } else {
+        format!("{}m {}s ago", secs / 60, secs % 60)
+    }
+}
 
 // ── App state ─────────────────────────────────────────────────────────────────
 
@@ -70,7 +90,7 @@ impl App {
         }
     }
 
-    /// Remove the focused request from the queue and send the decision.
+    /// Remove the focused item and send the decision.
     fn decide(&mut self, approved: bool) {
         let mut q = self.queue.lock().unwrap();
         if q.is_empty() {
@@ -79,7 +99,7 @@ impl App {
         let idx = self.selected.min(q.len().saturating_sub(1));
         if let Some(item) = q.remove(idx) {
             let new_len = q.len();
-            drop(q); // Release lock before send() to avoid holding it longer than needed.
+            drop(q); // Release lock before send().
             let _ = item.respond.send(approved);
             if self.selected >= new_len && self.selected > 0 {
                 self.selected -= 1;
@@ -87,7 +107,7 @@ impl App {
         }
     }
 
-    /// Deny every request in the queue (called on operator quit).
+    /// Deny every queued request (called on q/Esc or shutdown signal).
     fn deny_all(&mut self) {
         let drained: Vec<PendingRequest> = {
             let mut q = self.queue.lock().unwrap();
@@ -102,12 +122,7 @@ impl App {
 
 // ── TUI entry point ───────────────────────────────────────────────────────────
 
-/// Run the ratatui TUI.  Returns when the operator presses q/Esc or when
-/// `running` is set to false by the MCP thread (stdin closed).
 pub fn run_tui(queue: SharedQueue, running: Arc<AtomicBool>) -> Result<()> {
-    // Open /dev/tty for writing (the terminal display).
-    // crossterm's event reader opens its own /dev/tty fd for reading when
-    // stdin is not a tty, so we don't need a separate read handle here.
     let tty = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -119,14 +134,12 @@ pub fn run_tui(queue: SharedQueue, running: Arc<AtomicBool>) -> Result<()> {
 
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
-
     let mut app = App::new(queue);
+
     let result = event_loop(&mut terminal, &mut app, &running);
 
-    // Always restore the terminal, even if an error occurred.
     let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen);
     let _ = disable_raw_mode();
-
     result
 }
 
@@ -136,7 +149,6 @@ fn event_loop<W: std::io::Write>(
     running: &AtomicBool,
 ) -> Result<()> {
     loop {
-        // Exit if the MCP thread signalled shutdown (e.g. stdin closed).
         if !running.load(Ordering::Relaxed) {
             app.deny_all();
             return Ok(());
@@ -144,7 +156,6 @@ fn event_loop<W: std::io::Write>(
 
         terminal.draw(|f| render(f, app))?;
 
-        // 100 ms timeout so we notice queue changes and the running flag quickly.
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
                 if key.kind != KeyEventKind::Press {
@@ -170,7 +181,6 @@ fn event_loop<W: std::io::Write>(
 
 fn render(f: &mut Frame, app: &App) {
     let area = f.area();
-    // Hold the lock only for the duration of the render — a few µs at most.
     let q = app.queue.lock().unwrap();
     if q.is_empty() {
         render_idle(f, area);
@@ -189,7 +199,6 @@ fn render_idle(f: &mut Frame, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    // Vertically centre the two message lines.
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -210,28 +219,27 @@ fn render_idle(f: &mut Frame, area: Rect) {
         Paragraph::new(
             "The agent must call gate(action, details) before each significant action.",
         )
-        .style(
-            Style::default()
-                .fg(Color::DarkGray)
-                .add_modifier(Modifier::DIM),
-        )
+        .style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::DIM))
         .alignment(Alignment::Center),
         rows[2],
     );
 }
 
 fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selected: usize) {
-    // Layout: list (expandable) + help bar (3 lines).
+    // ── Layout: list (40%) | detail panel (rest) | help bar (3 lines) ─────────
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(3), Constraint::Length(3)])
+        .constraints([
+            Constraint::Percentage(40),
+            Constraint::Min(5),
+            Constraint::Length(3),
+        ])
         .split(area);
 
-    // ── Request list ──────────────────────────────────────────────────────────
+    // ── Compact list panel ────────────────────────────────────────────────────
     let n = q.len();
-    let title = format!(" insilo-gate  ·  {} pending ", n);
     let list_block = Block::default()
-        .title(title)
+        .title(format!(" insilo-gate  ·  {} pending ", n))
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -243,31 +251,33 @@ fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selecte
         .map(|(i, req)| {
             let focused = i == selected;
             let marker = if focused { "▸ " } else { "  " };
+
             let action_style = if focused {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::White)
             };
-            let details_style = if focused {
+            let summary_style = if focused {
                 Style::default().fg(Color::Gray)
             } else {
                 Style::default().fg(Color::DarkGray)
             };
+            let ts_style = Style::default()
+                .fg(if focused { Color::Yellow } else { Color::DarkGray })
+                .add_modifier(Modifier::DIM);
 
-            // Show only the first line of details to keep the layout predictable.
-            let details_line = req.details.lines().next().unwrap_or("").to_owned();
+            let elapsed = format_elapsed(req.arrived_at.elapsed());
+            // Show only the first line as the summary — full text is in the detail panel.
+            let summary = req.details.lines().next().unwrap_or("").to_owned();
 
             ListItem::new(vec![
                 Line::from(vec![
                     Span::raw(marker),
                     Span::styled(req.action.clone(), action_style),
-                ]),
-                Line::from(vec![
                     Span::raw("  "),
-                    Span::styled(details_line, details_style),
+                    Span::styled(elapsed, ts_style),
                 ]),
+                Line::from(vec![Span::raw("  "), Span::styled(summary, summary_style)]),
                 Line::from(""), // blank separator between items
             ])
         })
@@ -275,32 +285,77 @@ fn render_queue(f: &mut Frame, area: Rect, q: &VecDeque<PendingRequest>, selecte
 
     f.render_widget(List::new(items).block(list_block), chunks[0]);
 
+    // ── Full-text detail panel ────────────────────────────────────────────────
+    let focused_idx = selected.min(q.len().saturating_sub(1));
+    if let Some(req) = q.get(focused_idx) {
+        let elapsed = format_elapsed(req.arrived_at.elapsed());
+        let detail_block = Block::default()
+            .title(format!(" {} · {} ", req.action, elapsed))
+            .title_alignment(Alignment::Left)
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(Color::Yellow));
+
+        let detail = Paragraph::new(req.details.as_str())
+            .block(detail_block)
+            .style(Style::default().fg(Color::Gray))
+            .wrap(Wrap { trim: false });
+
+        f.render_widget(detail, chunks[1]);
+    }
+
     // ── Help bar ──────────────────────────────────────────────────────────────
     let help_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(Color::DarkGray));
-    let help_inner = help_block.inner(chunks[1]);
-    f.render_widget(help_block, chunks[1]);
+    let help_inner = help_block.inner(chunks[2]);
+    f.render_widget(help_block, chunks[2]);
 
-    let help = Paragraph::new(Line::from(vec![
-        Span::styled(
-            " y/⏎ ",
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("Approve   "),
-        Span::styled(
-            " n ",
-            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("Deny   "),
-        Span::styled(" ↑↓ jk ", Style::default().fg(Color::Cyan)),
-        Span::raw("Navigate   "),
-        Span::styled(" q ", Style::default().fg(Color::Yellow)),
-        Span::raw("Quit (deny all)"),
-    ]))
-    .alignment(Alignment::Center);
-    f.render_widget(help, help_inner);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " y/⏎ ",
+                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Approve   "),
+            Span::styled(
+                " n ",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("Deny   "),
+            Span::styled(" ↑↓ jk ", Style::default().fg(Color::Cyan)),
+            Span::raw("Navigate   "),
+            Span::styled(" q ", Style::default().fg(Color::Yellow)),
+            Span::raw("Quit (deny all)"),
+        ]))
+        .alignment(Alignment::Center),
+        help_inner,
+    );
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_just_now() {
+        assert_eq!(format_elapsed(Duration::from_secs(0)), "just now");
+        assert_eq!(format_elapsed(Duration::from_secs(9)), "just now");
+    }
+
+    #[test]
+    fn elapsed_seconds() {
+        assert_eq!(format_elapsed(Duration::from_secs(10)), "10s ago");
+        assert_eq!(format_elapsed(Duration::from_secs(59)), "59s ago");
+    }
+
+    #[test]
+    fn elapsed_minutes() {
+        assert_eq!(format_elapsed(Duration::from_secs(60)), "1m 0s ago");
+        assert_eq!(format_elapsed(Duration::from_secs(90)), "1m 30s ago");
+        assert_eq!(format_elapsed(Duration::from_secs(125)), "2m 5s ago");
+    }
 }

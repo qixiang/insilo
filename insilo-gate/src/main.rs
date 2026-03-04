@@ -18,7 +18,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -35,6 +35,8 @@ pub struct PendingRequest {
     pub id: u64,
     pub action: String,
     pub details: String,
+    /// When the request arrived — displayed as elapsed time in the TUI.
+    pub arrived_at: Instant,
     /// Send `true` (approved) or `false` (denied) to unblock the MCP handler.
     pub respond: std::sync::mpsc::SyncSender<bool>,
 }
@@ -121,6 +123,7 @@ fn make_queue_approver(
             id,
             action: action.to_owned(),
             details: details.to_owned(),
+            arrived_at: Instant::now(),
             respond: tx,
         });
         // Poll for the TUI's decision, checking the running flag every 50 ms
