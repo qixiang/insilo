@@ -314,6 +314,8 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         "starting sandbox"
     );
 
+    print_startup_banner(&cfg, proxy_port, dns_port);
+
     // ── Build child Command ─────────────────────────────────────────────────
 
     let mut cmd = std::process::Command::new(program);
@@ -414,6 +416,84 @@ fn fmt_proxy_bytes(bytes: u64) -> String {
         format!("{:.1} KB", bytes as f64 / 1_000.0)
     } else {
         format!("{bytes} B")
+    }
+}
+
+/// Print a startup banner to stderr summarising the active sandbox configuration.
+fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16) {
+    use std::io::{IsTerminal, Write};
+
+    let color = std::io::stderr().is_terminal();
+    let mut err = std::io::stderr().lock();
+
+    let (bold, dim, grn, red, cyn, rst) = if color {
+        ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[36m", "\x1b[0m")
+    } else {
+        ("", "", "", "", "", "")
+    };
+
+    let on  = format!("{grn}enabled{rst}");
+    let off = format!("{red}disabled{rst}");
+
+    let ws = cfg.sandbox.workspace.canonicalize()
+        .unwrap_or_else(|_| cfg.sandbox.workspace.clone());
+
+    let _ = writeln!(err, "{bold}insilo sandbox{rst}  {dim}proxy :{proxy_port}  dns :{dns_port}{rst}");
+    let _ = writeln!(err, "  workspace  {}", ws.display());
+
+    // Zone 1 — compact host list (truncate at 3).
+    if cfg.network.allow_hosts.is_empty() {
+        let _ = writeln!(err, "  {cyn}zone 1{rst}     {dim}(no hosts — all external APIs blocked){rst}");
+    } else {
+        let n = cfg.network.allow_hosts.len();
+        let visible: Vec<&str> = cfg.network.allow_hosts.iter().map(String::as_str).take(3).collect();
+        let hosts_str = visible.join(", ");
+        let suffix = if n > 3 { format!(" {dim}+{} more{rst}", n - 3) } else { String::new() };
+        let _ = writeln!(
+            err,
+            "  {cyn}zone 1{rst}     {grn}{hosts_str}{rst}{suffix}  {dim}({n} host{}){rst}",
+            if n == 1 { "" } else { "s" }
+        );
+    }
+
+    // Zone 2 — GET/HEAD only public web.
+    if cfg.network.zone2_enabled {
+        let _ = writeln!(err, "  {cyn}zone 2{rst}     {on}  {dim}(GET/HEAD only, auth stripped){rst}");
+    } else {
+        let _ = writeln!(err, "  {cyn}zone 2{rst}     {off}");
+    }
+
+    // Zone 3 is always blocked — mention it so users know it's not an omission.
+    let _ = writeln!(err, "  {cyn}zone 3{rst}     {red}blocked{rst}  {dim}(internal IPs, localhost){rst}");
+
+    // Security features.
+    let ns_str = if cfg.security.network_namespace { on.as_str() } else { off.as_str() };
+    let sc_str = if cfg.security.seccomp { on.as_str() } else { off.as_str() };
+    let _ = writeln!(err, "  namespace  {ns_str}    seccomp  {sc_str}");
+
+    // Gate.
+    if cfg.gate.enabled {
+        let mut extras: Vec<String> = Vec::new();
+        if let Some(t) = cfg.gate.timeout_secs {
+            extras.push(format!("timeout {t}s"));
+        }
+        if !cfg.gate.auto_approve.is_empty() {
+            extras.push(format!("{} auto-approve", cfg.gate.auto_approve.len()));
+        }
+        if !cfg.gate.auto_deny.is_empty() {
+            extras.push(format!("{} auto-deny", cfg.gate.auto_deny.len()));
+        }
+        if let Some(r) = cfg.gate.max_calls_per_minute {
+            extras.push(format!("rate {r}/min"));
+        }
+        let extra_str = if extras.is_empty() {
+            String::new()
+        } else {
+            format!("  {dim}({}){rst}", extras.join(", "))
+        };
+        let _ = writeln!(err, "  gate       {on}{extra_str}");
+    } else {
+        let _ = writeln!(err, "  gate       {off}");
     }
 }
 
@@ -783,5 +863,58 @@ mod tests {
         ]);
         // Confirm it runs without panicking and processes all zones.
         print_proxy_session_summary(&log, 0);
+    }
+
+    // ── startup banner ────────────────────────────────────────────────────────
+
+    fn make_cfg(zone2: bool, allow_hosts: Vec<&str>, namespace: bool, seccomp: bool, gate: bool) -> Config {
+        use crate::config::{GateSection, NetworkSection, SandboxSection, SecuritySection};
+        Config {
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from(".") },
+            network: NetworkSection {
+                zone2_enabled: zone2,
+                allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
+            },
+            secrets: Default::default(),
+            security: SecuritySection { seccomp, network_namespace: namespace, drop_capabilities: vec![] },
+            gate: GateSection { enabled: gate, ..Default::default() },
+        }
+    }
+
+    #[test]
+    fn startup_banner_default_config_does_not_panic() {
+        let cfg = Config::default_config();
+        print_startup_banner(&cfg, 8080, 5353);
+    }
+
+    #[test]
+    fn startup_banner_no_zone1_hosts() {
+        let cfg = make_cfg(true, vec![], false, false, false);
+        print_startup_banner(&cfg, 1234, 5678);
+    }
+
+    #[test]
+    fn startup_banner_many_zone1_hosts() {
+        let cfg = make_cfg(true, vec!["a.com", "b.com", "c.com", "d.com", "e.com"], false, false, false);
+        print_startup_banner(&cfg, 1234, 5678);
+    }
+
+    #[test]
+    fn startup_banner_gate_with_all_options() {
+        use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
+        let cfg = Config {
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp") },
+            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()] },
+            secrets: Default::default(),
+            security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
+            gate: GateSection {
+                enabled: true,
+                timeout_secs: Some(30),
+                auto_approve: vec![GateAutoApproveRule { action: "read_file".into(), pattern: None }],
+                auto_deny: vec![GateAutoApproveRule { action: "file_delete".into(), pattern: None }],
+                max_calls_per_minute: Some(60),
+            },
+        };
+        print_startup_banner(&cfg, 9999, 4444);
     }
 }
