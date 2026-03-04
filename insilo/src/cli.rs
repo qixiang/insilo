@@ -59,6 +59,12 @@ pub enum ConfigSubcommand {
         #[arg(short, long, value_name = "FILE")]
         config: Option<std::path::PathBuf>,
     },
+    /// Validate the configuration and report any errors or warnings
+    Validate {
+        /// Config file path
+        #[arg(short, long, value_name = "FILE")]
+        config: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -158,6 +164,34 @@ mod tests {
         match cli.command {
             Command::Config(a) => match a.subcommand {
                 ConfigSubcommand::Show { config } => assert!(config.is_none()),
+                other => panic!("expected Show, got {other:?}"),
+            },
+            _ => panic!("expected Config"),
+        }
+    }
+
+    #[test]
+    fn parse_config_validate() {
+        let cli = Cli::parse_from(["insilo", "config", "validate"]);
+        match cli.command {
+            Command::Config(a) => match a.subcommand {
+                ConfigSubcommand::Validate { config } => assert!(config.is_none()),
+                other => panic!("expected Validate, got {other:?}"),
+            },
+            _ => panic!("expected Config"),
+        }
+    }
+
+    #[test]
+    fn parse_config_validate_with_file() {
+        let cli =
+            Cli::parse_from(["insilo", "config", "validate", "--config", "/tmp/insilo.toml"]);
+        match cli.command {
+            Command::Config(a) => match a.subcommand {
+                ConfigSubcommand::Validate { config } => {
+                    assert_eq!(config.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
+                }
+                other => panic!("expected Validate, got {other:?}"),
             },
             _ => panic!("expected Config"),
         }

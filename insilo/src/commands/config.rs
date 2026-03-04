@@ -1,12 +1,15 @@
+use std::path::{Path, PathBuf};
+
 use crate::{cli::ConfigSubcommand, config::Config};
 
 pub fn config(sub: ConfigSubcommand) -> i32 {
     match sub {
         ConfigSubcommand::Show { config } => show(config.as_ref()),
+        ConfigSubcommand::Validate { config } => validate(config.as_ref()),
     }
 }
 
-fn show(path: Option<&std::path::PathBuf>) -> i32 {
+fn show(path: Option<&PathBuf>) -> i32 {
     match Config::load(path) {
         Ok(cfg) => {
             print!("{}", cfg.to_toml());
@@ -16,5 +19,291 @@ fn show(path: Option<&std::path::PathBuf>) -> i32 {
             eprintln!("insilo: {e}");
             1
         }
+    }
+}
+
+// ── Validation ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+pub struct Issue {
+    pub severity: Severity,
+    pub message: String,
+}
+
+fn validate(path: Option<&PathBuf>) -> i32 {
+    let cfg = match Config::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("insilo: {e}");
+            return 1;
+        }
+    };
+
+    let issues = collect_issues(&cfg);
+
+    if issues.is_empty() {
+        eprintln!("insilo: config OK — no issues found");
+        return 0;
+    }
+
+    let has_error = issues.iter().any(|i| i.severity == Severity::Error);
+    for issue in &issues {
+        let tag = match issue.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        };
+        eprintln!("insilo: {tag}: {}", issue.message);
+    }
+
+    if has_error { 1 } else { 0 }
+}
+
+/// Run all validation checks against `cfg` and return a list of issues.
+///
+/// Exported for testing — callers can inspect the issue list directly.
+pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
+    let mut issues: Vec<Issue> = Vec::new();
+
+    // ── sandbox.workspace ─────────────────────────────────────────────────────
+
+    if !cfg.sandbox.workspace.exists() {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!(
+                "sandbox.workspace {:?} does not exist — it will need to be created before running",
+                cfg.sandbox.workspace
+            ),
+        });
+    } else if !cfg.sandbox.workspace.is_dir() {
+        issues.push(Issue {
+            severity: Severity::Error,
+            message: format!(
+                "sandbox.workspace {:?} exists but is not a directory",
+                cfg.sandbox.workspace
+            ),
+        });
+    }
+
+    // ── gate ──────────────────────────────────────────────────────────────────
+
+    if cfg.gate.enabled && find_gate_binary().is_none() {
+        issues.push(Issue {
+            severity: Severity::Error,
+            message: "gate.enabled is true but insilo-gate binary not found alongside insilo or on PATH".into(),
+        });
+    }
+
+    if cfg.gate.max_calls_per_minute == Some(0) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: "gate.max_calls_per_minute = 0 is treated the same as no limit — omit it or use a positive value".into(),
+        });
+    }
+
+    // Empty action in auto-approve or auto-deny rules matches every call.
+    for (i, rule) in cfg.gate.auto_approve.iter().enumerate() {
+        if rule.action.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Error,
+                message: format!("gate.auto_approve[{i}].action is empty — it would match every action"),
+            });
+        }
+    }
+    for (i, rule) in cfg.gate.auto_deny.iter().enumerate() {
+        if rule.action.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Error,
+                message: format!("gate.auto_deny[{i}].action is empty — it would match every action"),
+            });
+        }
+    }
+
+    // Rules that appear in both approve and deny lists (approve wins, probably unintentional).
+    for approve in &cfg.gate.auto_approve {
+        for deny in &cfg.gate.auto_deny {
+            if approve.action == deny.action && approve.pattern == deny.pattern {
+                let pat = approve.pattern.as_deref().map_or(String::new(), |p| format!(" (pattern={p:?})"));
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "action {:?}{pat} appears in both auto_approve and auto_deny — approve takes priority",
+                        approve.action,
+                    ),
+                });
+            }
+        }
+    }
+
+    // ── network ───────────────────────────────────────────────────────────────
+
+    let mut seen_hosts: Vec<&str> = Vec::new();
+    for host in &cfg.network.allow_hosts {
+        if seen_hosts.contains(&host.as_str()) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!("network.allow_hosts contains duplicate entry {host:?}"),
+            });
+        } else {
+            seen_hosts.push(host);
+        }
+    }
+
+    // ── security ──────────────────────────────────────────────────────────────
+
+    let mut seen_caps: Vec<&str> = Vec::new();
+    for cap in &cfg.security.drop_capabilities {
+        if seen_caps.contains(&cap.as_str()) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!("security.drop_capabilities contains duplicate entry {cap:?}"),
+            });
+        } else {
+            seen_caps.push(cap);
+        }
+    }
+
+    issues
+}
+
+/// Check for `insilo-gate` alongside the current binary and on PATH.
+/// Returns `Some(path)` if found, `None` otherwise.
+fn find_gate_binary() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        let candidate = exe.parent().unwrap_or(Path::new("")).join("insilo-gate");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
+        let candidate = PathBuf::from(dir).join("insilo-gate");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
+    use std::collections::HashMap;
+
+    fn base_cfg() -> Config {
+        Config {
+            sandbox: SandboxSection { workspace: std::env::temp_dir() },
+            network: NetworkSection { zone2_enabled: true, allow_hosts: vec![] },
+            secrets: HashMap::new(),
+            security: SecuritySection {
+                seccomp: true,
+                network_namespace: false,
+                drop_capabilities: vec![],
+            },
+            gate: GateSection {
+                enabled: false,
+                timeout_secs: None,
+                auto_approve: vec![],
+                max_calls_per_minute: None,
+                auto_deny: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn valid_config_produces_no_issues() {
+        let cfg = base_cfg();
+        assert!(collect_issues(&cfg).is_empty());
+    }
+
+    #[test]
+    fn missing_workspace_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.workspace = PathBuf::from("/nonexistent/workspace/path/xyz");
+        let issues = collect_issues(&cfg);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, Severity::Warning);
+        assert!(issues[0].message.contains("does not exist"));
+    }
+
+    #[test]
+    fn workspace_file_not_dir_is_error() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut cfg = base_cfg();
+        cfg.sandbox.workspace = tmp.path().to_path_buf();
+        let issues = collect_issues(&cfg);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, Severity::Error);
+        assert!(issues[0].message.contains("not a directory"));
+    }
+
+    #[test]
+    fn gate_max_calls_zero_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.max_calls_per_minute = Some(0);
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("max_calls_per_minute")));
+    }
+
+    #[test]
+    fn empty_action_in_auto_approve_is_error() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "".into(), pattern: None }];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("auto_approve")));
+    }
+
+    #[test]
+    fn empty_action_in_auto_deny_is_error() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_deny = vec![GateAutoApproveRule { action: "".into(), pattern: None }];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("auto_deny")));
+    }
+
+    #[test]
+    fn duplicate_rule_in_approve_and_deny_is_warning() {
+        let mut cfg = base_cfg();
+        let rule = GateAutoApproveRule { action: "read_file".into(), pattern: None };
+        cfg.gate.auto_approve = vec![rule.clone()];
+        cfg.gate.auto_deny = vec![rule];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("auto_approve")
+                && i.message.contains("auto_deny")
+        }));
+    }
+
+    #[test]
+    fn same_action_different_pattern_not_flagged_as_duplicate() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_approve =
+            vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("ls".into()) }];
+        cfg.gate.auto_deny =
+            vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("rm".into()) }];
+        // Different patterns → NOT a conflict.
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("auto_approve") && i.message.contains("auto_deny")));
+    }
+
+    #[test]
+    fn duplicate_allow_host_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into(), "api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("allow_hosts")));
+    }
+
+    #[test]
+    fn duplicate_capability_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.security.drop_capabilities = vec!["CAP_NET_RAW".into(), "CAP_NET_RAW".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("drop_capabilities")));
     }
 }
