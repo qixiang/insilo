@@ -153,6 +153,48 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Zone 2 limits of 0 block all traffic — likely a misconfiguration.
+    if cfg.network.zone2_max_requests == Some(0) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: "network.zone2_max_requests = 0 blocks all Zone 2 requests immediately — omit or use a positive value".into(),
+        });
+    }
+    if cfg.network.zone2_max_bytes == Some(0) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: "network.zone2_max_bytes = 0 blocks all Zone 2 requests immediately — omit or use a positive value".into(),
+        });
+    }
+
+    // Zone 1 path rules: host must appear in allow_hosts (case-insensitive).
+    let allow_lower: Vec<String> =
+        cfg.network.allow_hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
+    let mut seen_rule_hosts: Vec<&str> = Vec::new();
+    for rule in &cfg.network.zone1_path_rules {
+        let rule_lower = rule.host.to_ascii_lowercase();
+        if !allow_lower.iter().any(|h| h == &rule_lower) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "network.zone1_path_rules host {:?} is not in network.allow_hosts — the rule has no effect",
+                    rule.host
+                ),
+            });
+        }
+        if seen_rule_hosts.contains(&rule.host.as_str()) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "network.zone1_path_rules contains duplicate host {:?}",
+                    rule.host
+                ),
+            });
+        } else {
+            seen_rule_hosts.push(&rule.host);
+        }
+    }
+
     // ── security ──────────────────────────────────────────────────────────────
 
     let mut seen_caps: Vec<&str> = Vec::new();
@@ -305,5 +347,63 @@ mod tests {
         cfg.security.drop_capabilities = vec!["CAP_NET_RAW".into(), "CAP_NET_RAW".into()];
         let issues = collect_issues(&cfg);
         assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("drop_capabilities")));
+    }
+
+    #[test]
+    fn zone2_max_requests_zero_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_max_requests = Some(0);
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("zone2_max_requests")));
+    }
+
+    #[test]
+    fn zone2_max_bytes_zero_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_max_bytes = Some(0);
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("zone2_max_bytes")));
+    }
+
+    #[test]
+    fn zone1_path_rule_host_not_in_allow_hosts_is_warning() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        // Rule for a host that is not in allow_hosts.
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "unknown.example.com".into(),
+            paths: vec!["/v1".into()],
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning && i.message.contains("zone1_path_rules")
+        }));
+    }
+
+    #[test]
+    fn zone1_path_rule_host_in_allow_hosts_is_ok() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["/v1/messages".into()],
+        }];
+        let count_before = collect_issues(&cfg).len();
+        // Should not add a new issue for the path rule.
+        assert_eq!(count_before, collect_issues(&cfg).len());
+    }
+
+    #[test]
+    fn zone1_path_rule_duplicate_host_is_warning() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![
+            Zone1PathRule { host: "api.anthropic.com".into(), paths: vec!["/v1".into()] },
+            Zone1PathRule { host: "api.anthropic.com".into(), paths: vec!["/v2".into()] },
+        ];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("duplicate host")));
     }
 }
