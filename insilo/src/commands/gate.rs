@@ -155,6 +155,8 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
         entries.iter().filter(|e| e["auto_deny"].as_bool() == Some(true)).count();
     let rate_limited =
         entries.iter().filter(|e| e["rate_limited"].as_bool() == Some(true)).count();
+    let tui_exited =
+        entries.iter().filter(|e| e["tui_exited"].as_bool() == Some(true)).count();
 
     // Count by action.
     let mut action_counts: HashMap<&str, usize> = HashMap::new();
@@ -189,6 +191,7 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let denied_suffixes: Vec<String> = [
         (auto_denied, "auto-denied"),
         (rate_limited, "rate-limited"),
+        (tui_exited, "tui-exited"),
     ]
     .iter()
     .filter(|(n, _)| *n > 0)
@@ -278,16 +281,19 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
     };
 
     // Auto-approved → "AUTO" (cyan); auto-denied → "AUTODENY" (yellow);
-    // rate-limited → "RATELIM" (magenta); others as-is.
+    // rate-limited → "RATELIM" (magenta); tui-exited → "TUIEXIT" (dim red); others as-is.
     let is_auto = val["auto"].as_bool() == Some(true);
     let is_auto_deny = val["auto_deny"].as_bool() == Some(true);
     let is_rate_limited = val["rate_limited"].as_bool() == Some(true);
+    let is_tui_exited = val["tui_exited"].as_bool() == Some(true);
     let decision_label = if is_auto {
         "AUTO"
     } else if is_auto_deny {
         "AUTODENY"
     } else if is_rate_limited {
         "RATELIM"
+    } else if is_tui_exited {
+        "TUIEXIT"
     } else {
         &decision.to_uppercase()
     };
@@ -305,6 +311,8 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
             format!("\x1b[33m{decision_padded}\x1b[0m") // yellow for auto-deny
         } else if is_rate_limited {
             format!("\x1b[35m{decision_padded}\x1b[0m") // magenta for rate-limited
+        } else if is_tui_exited {
+            format!("\x1b[2;31m{decision_padded}\x1b[0m") // dim red for tui-exited
         } else {
             format!("\x1b[31m{decision_padded}\x1b[0m")
         };
@@ -554,6 +562,25 @@ mod tests {
         // auto_deny entries have decision="denied" and auto_deny=true.
         // They should be visible under --decision denied.
         let line = r#"{"ts":1,"action":"file_delete","details":"/x","decision":"denied","wait_ms":0,"auto_deny":true}"#;
+        assert!(passes_filter(line, Some("denied"), None));
+        assert!(!passes_filter(line, Some("approved"), None));
+    }
+
+    #[test]
+    fn print_entry_tui_exited() {
+        let line = r#"{"ts":1772352000,"action":"bash","details":"ls /tmp","decision":"denied","wait_ms":500,"tui_exited":true}"#;
+        let mut buf: Vec<u8> = Vec::new();
+        print_entry(&mut buf, line, false);
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.contains("TUIEXIT"), "expected TUIEXIT label, got: {out}");
+        assert!(out.contains("bash"));
+        assert!(out.contains("ls /tmp"));
+    }
+
+    #[test]
+    fn print_entry_tui_exited_is_denied_filter() {
+        // tui_exited entries have decision="denied" and should appear under --decision denied.
+        let line = r#"{"ts":1,"action":"bash","details":"ls","decision":"denied","wait_ms":0,"tui_exited":true}"#;
         assert!(passes_filter(line, Some("denied"), None));
         assert!(!passes_filter(line, Some("approved"), None));
     }
