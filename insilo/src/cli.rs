@@ -15,6 +15,8 @@ pub struct Cli {
 pub enum Command {
     /// Run a command inside the sandbox
     Run(RunArgs),
+    /// Write a default insilo.toml to the current directory (or specified path)
+    Init(InitArgs),
     /// Show or validate configuration
     Config(ConfigArgs),
     /// Gate management (audit log, etc.)
@@ -30,6 +32,17 @@ pub struct RunArgs {
     /// Command and arguments to run inside the sandbox
     #[arg(trailing_var_arg = true, required = true)]
     pub cmd: Vec<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct InitArgs {
+    /// Output path for the config file (default: ./insilo.toml)
+    #[arg(short, long, value_name = "FILE")]
+    pub output: Option<std::path::PathBuf>,
+
+    /// Overwrite if the file already exists
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -112,6 +125,30 @@ mod tests {
                 assert_eq!(args.config.unwrap().to_str().unwrap(), "insilo.toml");
             }
             _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_init_defaults() {
+        let cli = Cli::parse_from(["insilo", "init"]);
+        match cli.command {
+            Command::Init(args) => {
+                assert!(args.output.is_none());
+                assert!(!args.force);
+            }
+            _ => panic!("expected Init"),
+        }
+    }
+
+    #[test]
+    fn parse_init_with_output_and_force() {
+        let cli = Cli::parse_from(["insilo", "init", "--output", "/tmp/insilo.toml", "--force"]);
+        match cli.command {
+            Command::Init(args) => {
+                assert_eq!(args.output.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
+                assert!(args.force);
+            }
+            _ => panic!("expected Init"),
         }
     }
 

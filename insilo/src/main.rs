@@ -20,6 +20,7 @@ fn main() {
     let cli = Cli::parse();
     let exit_code = match cli.command {
         Command::Run(args) => commands::run::run(args),
+        Command::Init(args) => commands::init::init(args.output, args.force),
         Command::Config(args) => commands::config::config(args.subcommand),
         Command::Gate(args) => commands::gate::gate(args),
     };

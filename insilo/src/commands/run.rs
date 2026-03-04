@@ -142,17 +142,25 @@ impl McpJsonGuard {
     /// byte offset captured at setup time) so previous sessions don't inflate the
     /// counts.
     fn print_session_summary(&self) {
-        let Some((total, approved, auto_count)) =
+        let Some((total, approved, auto_approved, auto_denied)) =
             session_counts(&self.log_path, self.log_start_offset)
         else {
             return;
         };
         let denied = total - approved;
-        let auto_str =
-            if auto_count > 0 { format!(" ({auto_count} auto)") } else { String::new() };
+        let auto_str = if auto_approved > 0 {
+            format!(" ({auto_approved} auto)")
+        } else {
+            String::new()
+        };
+        let denied_str = if auto_denied > 0 {
+            format!(" ({auto_denied} auto-denied)")
+        } else {
+            String::new()
+        };
         eprintln!(
-            "Gate session:  {} requests · {} approved{} · {} denied",
-            total, approved, auto_str, denied
+            "Gate session:  {} requests · {} approved{} · {} denied{}",
+            total, approved, auto_str, denied, denied_str
         );
     }
 }
@@ -169,9 +177,12 @@ impl Drop for McpJsonGuard {
 
 /// Read gate log entries written after `start_offset` bytes and count them.
 ///
-/// Returns `Some((total, approved, auto_approved))` or `None` if the log is
-/// absent, unreadable, or contains no entries past the given offset.
-fn session_counts(log_path: &std::path::Path, start_offset: u64) -> Option<(usize, usize, usize)> {
+/// Returns `Some((total, approved, auto_approved, auto_denied))` or `None` if
+/// the log is absent, unreadable, or contains no entries past the given offset.
+fn session_counts(
+    log_path: &std::path::Path,
+    start_offset: u64,
+) -> Option<(usize, usize, usize, usize)> {
     use std::io::{Read, Seek, SeekFrom};
 
     let mut f = std::fs::File::open(log_path).ok()?;
@@ -191,8 +202,9 @@ fn session_counts(log_path: &std::path::Path, start_offset: u64) -> Option<(usiz
 
     let total = entries.len();
     let approved = entries.iter().filter(|e| e["decision"] == "approved").count();
-    let auto_count = entries.iter().filter(|e| e["auto"].as_bool() == Some(true)).count();
-    Some((total, approved, auto_count))
+    let auto_approved = entries.iter().filter(|e| e["auto"].as_bool() == Some(true)).count();
+    let auto_denied = entries.iter().filter(|e| e["auto_deny"].as_bool() == Some(true)).count();
+    Some((total, approved, auto_approved, auto_denied))
 }
 
 use crate::{cli::RunArgs, config::Config};
@@ -608,11 +620,13 @@ mod tests {
             serde_json::json!({"ts":1,"action":"bash","details":"ls","decision":"approved","wait_ms":10}),
             serde_json::json!({"ts":2,"action":"bash","details":"rm -rf /","decision":"denied","wait_ms":5000}),
             serde_json::json!({"ts":3,"action":"read_file","details":"/ws/main.rs","decision":"approved","wait_ms":0,"auto":true}),
+            serde_json::json!({"ts":4,"action":"file_delete","details":"/etc/x","decision":"denied","wait_ms":0,"auto_deny":true}),
         ]);
-        let (total, approved, auto_count) = session_counts(&log, 0).unwrap();
-        assert_eq!(total, 3);
+        let (total, approved, auto_approved, auto_denied) = session_counts(&log, 0).unwrap();
+        assert_eq!(total, 4);
         assert_eq!(approved, 2);
-        assert_eq!(auto_count, 1);
+        assert_eq!(auto_approved, 1);
+        assert_eq!(auto_denied, 1);
     }
 
     #[test]
@@ -632,10 +646,11 @@ mod tests {
         writeln!(f, "{}", serde_json::to_string(&serde_json::json!({"ts":3,"action":"read_file","details":"/f","decision":"approved","wait_ms":0,"auto":true})).unwrap()).unwrap();
         drop(f);
 
-        let (total, approved, auto_count) = session_counts(&log, offset).unwrap();
+        let (total, approved, auto_approved, auto_denied) = session_counts(&log, offset).unwrap();
         assert_eq!(total, 2, "only current-session entries");
         assert_eq!(approved, 2);
-        assert_eq!(auto_count, 1);
+        assert_eq!(auto_approved, 1);
+        assert_eq!(auto_denied, 0);
     }
 
     #[test]
