@@ -12,11 +12,24 @@ pub enum Zone {
     Zone3,
 }
 
+/// Path-level rule for a Zone 1 host (mirrors `config::Zone1PathRule`).
+///
+/// Using a local type here avoids a dependency on the `insilo` crate from
+/// `insilo-proxy`.  `run.rs` converts the config type to this type when
+/// constructing the classifier.
+#[derive(Debug, Clone)]
+pub struct Zone1PathRule {
+    pub host: String,
+    pub paths: Vec<String>,
+}
+
 /// Classifies a request destination into a Zone.
 #[derive(Debug, Clone)]
 pub struct ZoneClassifier {
     /// Zone 1 hostnames (exact match or suffix, e.g. "api.anthropic.com").
     allow_hosts: Vec<String>,
+    /// Path-level restrictions for individual Zone 1 hosts.
+    zone1_path_rules: Vec<Zone1PathRule>,
     /// Allow Zone 2 (public web) traffic.
     zone2_enabled: bool,
     /// When non-empty, Zone 2 is restricted to these hostnames (exact or suffix match).
@@ -27,7 +40,19 @@ pub struct ZoneClassifier {
 
 impl ZoneClassifier {
     pub fn new(allow_hosts: Vec<String>, zone2_enabled: bool) -> Self {
-        Self { allow_hosts, zone2_enabled, zone2_allow_domains: Vec::new() }
+        Self { allow_hosts, zone1_path_rules: Vec::new(), zone2_enabled, zone2_allow_domains: Vec::new() }
+    }
+
+    /// Add Zone 1 path-level restrictions.
+    ///
+    /// Each rule names a Zone 1 host and a list of allowed path prefixes.
+    /// When a request matches a Zone 1 host that has a rule with non-empty
+    /// `paths`, only those path prefixes are permitted; all other paths on
+    /// that host must be blocked by the caller (the classifier does not block
+    /// directly — use `is_zone1_path_allowed` after classification).
+    pub fn with_zone1_path_rules(mut self, rules: Vec<Zone1PathRule>) -> Self {
+        self.zone1_path_rules = rules;
+        self
     }
 
     /// Restrict Zone 2 to the specified domain allowlist.
@@ -122,6 +147,31 @@ impl ZoneClassifier {
         } else {
             Zone::Zone3
         }
+    }
+
+    /// Check whether a Zone 1 request to `host` at `path` is allowed by the
+    /// configured path rules.
+    ///
+    /// Returns `true` when:
+    /// - no rule exists for this host (all paths allowed), or
+    /// - a rule exists but its `paths` list is empty (treated as all allowed), or
+    /// - the request path begins with one of the rule's listed prefixes.
+    ///
+    /// Returns `false` when a non-empty rule exists and none of the prefixes
+    /// match.  The caller is responsible for blocking the request.
+    pub fn is_zone1_path_allowed(&self, host: &str, path: &str) -> bool {
+        let lower_host = host.to_ascii_lowercase();
+        let rule = self.zone1_path_rules.iter().find(|r| r.host.to_ascii_lowercase() == lower_host);
+        match rule {
+            None => true,
+            Some(r) if r.paths.is_empty() => true,
+            Some(r) => r.paths.iter().any(|prefix| path.starts_with(prefix.as_str())),
+        }
+    }
+
+    /// The Zone 1 path rules (for display in banners / config show).
+    pub fn zone1_path_rules(&self) -> &[Zone1PathRule] {
+        &self.zone1_path_rules
     }
 
     /// The Zone 2 domain allowlist (for display in banners / config show).
@@ -324,5 +374,96 @@ mod tests {
     fn zone3_ipv6_link_local() {
         let c = classifier(&[]);
         assert_eq!(c.classify_host("fe80::1"), Zone::Zone3);
+    }
+
+    // ── Zone 1 path rule tests ────────────────────────────────────────────────
+
+    fn classifier_with_path_rules(
+        hosts: &[&str],
+        rules: &[(&str, &[&str])],
+    ) -> ZoneClassifier {
+        let path_rules = rules
+            .iter()
+            .map(|(host, paths)| Zone1PathRule {
+                host: host.to_string(),
+                paths: paths.iter().map(|p| p.to_string()).collect(),
+            })
+            .collect();
+        ZoneClassifier::new(hosts.iter().map(|s| s.to_string()).collect(), true)
+            .with_zone1_path_rules(path_rules)
+    }
+
+    #[test]
+    fn zone1_path_no_rule_allows_all() {
+        // No path rule for this host → any path is allowed.
+        let c = classifier_with_path_rules(&["api.anthropic.com"], &[]);
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/v1/messages"));
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/anything"));
+    }
+
+    #[test]
+    fn zone1_path_empty_paths_allows_all() {
+        // Rule exists but paths list is empty → treated as all allowed.
+        let c = classifier_with_path_rules(
+            &["api.anthropic.com"],
+            &[("api.anthropic.com", &[])],
+        );
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/v1/messages"));
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/admin"));
+    }
+
+    #[test]
+    fn zone1_path_prefix_match_allowed() {
+        let c = classifier_with_path_rules(
+            &["api.anthropic.com"],
+            &[("api.anthropic.com", &["/v1/messages", "/v1/models"])],
+        );
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/v1/messages"));
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/v1/messages/count_tokens"));
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/v1/models"));
+    }
+
+    #[test]
+    fn zone1_path_non_prefix_blocked() {
+        let c = classifier_with_path_rules(
+            &["api.anthropic.com"],
+            &[("api.anthropic.com", &["/v1/messages"])],
+        );
+        assert!(!c.is_zone1_path_allowed("api.anthropic.com", "/v1/admin"));
+        assert!(!c.is_zone1_path_allowed("api.anthropic.com", "/"));
+        assert!(!c.is_zone1_path_allowed("api.anthropic.com", "/v2/messages"));
+    }
+
+    #[test]
+    fn zone1_path_case_insensitive_host() {
+        let c = classifier_with_path_rules(
+            &["api.anthropic.com"],
+            &[("API.ANTHROPIC.COM", &["/v1/messages"])],
+        );
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/v1/messages"));
+        assert!(!c.is_zone1_path_allowed("api.anthropic.com", "/admin"));
+    }
+
+    #[test]
+    fn zone1_path_rule_for_other_host_does_not_apply() {
+        // Rule is for hostB; hostA has no rule → all paths allowed for hostA.
+        let c = classifier_with_path_rules(
+            &["api.anthropic.com", "other.com"],
+            &[("other.com", &["/restricted"])],
+        );
+        assert!(c.is_zone1_path_allowed("api.anthropic.com", "/admin"));
+        assert!(c.is_zone1_path_allowed("other.com", "/restricted"));
+        assert!(!c.is_zone1_path_allowed("other.com", "/admin"));
+    }
+
+    #[test]
+    fn zone1_path_rules_accessor() {
+        let rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".to_string(),
+            paths: vec!["/v1/messages".to_string()],
+        }];
+        let c = ZoneClassifier::new(vec![], true).with_zone1_path_rules(rules.clone());
+        assert_eq!(c.zone1_path_rules().len(), 1);
+        assert_eq!(c.zone1_path_rules()[0].host, "api.anthropic.com");
     }
 }

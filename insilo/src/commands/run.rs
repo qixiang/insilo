@@ -12,7 +12,7 @@ use insilo_proxy::{
     dns::{DnsFilter, serve_on_socket},
     proxy::serve_on_listener,
     secret::SecretVault,
-    zone::ZoneClassifier,
+    zone::{Zone1PathRule as ProxyZone1PathRule, ZoneClassifier},
 };
 use insilo_sandbox::{
     landlock::{apply as landlock_apply, LandlockConfig},
@@ -241,11 +241,19 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
 
     let vault = Arc::new(SecretVault::from_config(&cfg.secrets));
 
+    let zone1_path_rules: Vec<ProxyZone1PathRule> = cfg
+        .network
+        .zone1_path_rules
+        .iter()
+        .map(|r| ProxyZone1PathRule { host: r.host.clone(), paths: r.paths.clone() })
+        .collect();
+
     let classifier = ZoneClassifier::new(
         cfg.network.allow_hosts.clone(),
         cfg.network.zone2_enabled,
     )
-    .with_zone2_allow_domains(cfg.network.zone2_allow_domains.clone());
+    .with_zone2_allow_domains(cfg.network.zone2_allow_domains.clone())
+    .with_zone1_path_rules(zone1_path_rules);
 
     let namespace_enabled = cfg.security.network_namespace;
 
@@ -468,6 +476,18 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16) {
             "  {cyn}zone 1{rst}     {grn}{hosts_str}{rst}{suffix}  {dim}({n} host{}){rst}",
             if n == 1 { "" } else { "s" }
         );
+    }
+
+    // Zone 1 path rules — show per-host path restrictions when configured.
+    for rule in &cfg.network.zone1_path_rules {
+        if !rule.paths.is_empty() {
+            let paths_str = rule.paths.join(", ");
+            let _ = writeln!(
+                err,
+                "  {cyn}  paths{rst}     {dim}{}{rst}  →  {paths_str}",
+                rule.host
+            );
+        }
     }
 
     // Zone 2 — GET/HEAD only public web.
@@ -914,6 +934,7 @@ mod tests {
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
+                zone1_path_rules: vec![],
                 zone2_allow_domains: vec![],
                 zone2_max_requests: None,
                 zone2_max_bytes: None,
@@ -947,7 +968,7 @@ mod tests {
         use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
         let cfg = Config {
             sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp") },
-            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
+            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: Default::default(),
             security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
             gate: GateSection {

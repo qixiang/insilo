@@ -147,6 +147,18 @@ async fn serve_request(
         return Ok(error_response(StatusCode::FORBIDDEN, "Blocked: internal/private address"));
     }
 
+    // Zone 1 — path-level allowlist check for plain HTTP.
+    if zone == Zone::Zone1 && !req.method().eq(&Method::CONNECT) {
+        let check_path = req.uri().path_and_query().map(|pq| pq.path()).unwrap_or("/");
+        if !state.classifier.is_zone1_path_allowed(&host, check_path) {
+            warn!(host, path = check_path, "Zone1 path not in allowlist, blocking");
+            if let Some(log) = &state.access_log {
+                log.write_blocked(zone, &method, &host, check_path, started);
+            }
+            return Ok(error_response(StatusCode::FORBIDDEN, "Zone 1: path not in allowlist"));
+        }
+    }
+
     if req.method() == Method::CONNECT {
         handle_connect(req, zone, state).await
     } else {
@@ -322,6 +334,7 @@ async fn run_mitm(
     let svc = service_fn(move |mut req: Request<Incoming>| {
         let domain = domain.clone();
         let vault = state.vault.clone();
+        let classifier = state.classifier.clone();
         let access_log = state.access_log.clone();
         let zone2_limiter = state.zone2_limiter.clone();
         let mut sender = sender.clone();
@@ -359,6 +372,22 @@ async fn run_mitm(
                             "Zone 2 limit reached",
                         ));
                     }
+                }
+            }
+
+            // Zone 1: path-level allowlist check inside MITM tunnel.
+            if zone == Zone::Zone1 {
+                let check_path =
+                    req.uri().path_and_query().map(|pq| pq.path()).unwrap_or("/");
+                if !classifier.is_zone1_path_allowed(&domain, check_path) {
+                    warn!(host = domain, path = check_path, "MITM Zone1 path not in allowlist, blocking");
+                    if let Some(log) = &access_log {
+                        log.write_blocked(zone, req.method().as_str(), &domain, check_path, started);
+                    }
+                    return Ok::<Response<BoxBody>, ProxyError>(error_response(
+                        StatusCode::FORBIDDEN,
+                        "Zone 1: path not in allowlist",
+                    ));
                 }
             }
 
@@ -1014,6 +1043,40 @@ mod tests {
         assert!(
             String::from_utf8_lossy(&buf2).contains("429"),
             "second request should be rate-limited (429)"
+        );
+    }
+
+    #[tokio::test]
+    async fn zone1_path_allowlist_blocks_disallowed_path() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use crate::zone::Zone1PathRule;
+
+        // Build classifier: api.example.com is Zone 1, restricted to /allowed only.
+        let path_rules = vec![Zone1PathRule {
+            host: "api.example.com".to_string(),
+            paths: vec!["/allowed".to_string()],
+        }];
+        let classifier = ZoneClassifier::new(vec!["api.example.com".to_string()], true)
+            .with_zone1_path_rules(path_rules);
+
+        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let proxy_addr = run_proxy(addr, classifier).await.unwrap();
+
+        // Request to allowed path — proxy will try to connect upstream (which will
+        // fail since api.example.com doesn't resolve), but the 403 must NOT come
+        // from the path check.  We only care that a disallowed path returns 403.
+        let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
+        conn.write_all(
+            b"GET http://api.example.com/blocked HTTP/1.1\r\nHost: api.example.com\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        let mut buf = Vec::new();
+        conn.read_to_end(&mut buf).await.unwrap();
+        assert!(
+            String::from_utf8_lossy(&buf).contains("403"),
+            "expected 403 for Zone1 disallowed path, got: {}",
+            String::from_utf8_lossy(&buf)
         );
     }
 }

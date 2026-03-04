@@ -34,6 +34,22 @@ impl Default for SandboxSection {
     }
 }
 
+/// Path-level restriction for a Zone 1 host.
+///
+/// When `paths` is non-empty, only requests whose path begins with one of the
+/// listed prefixes are forwarded.  Requests to the host on any other path are
+/// blocked (403).  Hosts in `allow_hosts` with no `Zone1PathRule` allow all
+/// paths.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Zone1PathRule {
+    /// Zone 1 hostname this rule applies to (exact match, no wildcards).
+    pub host: String,
+    /// Allowed path prefixes (e.g. `"/v1/messages"`).  An empty list is
+    /// treated as "all paths allowed" — same as having no rule for the host.
+    pub paths: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkSection {
@@ -41,6 +57,13 @@ pub struct NetworkSection {
     pub zone2_enabled: bool,
     /// Zone 1 hostnames (full access + secret injection).
     pub allow_hosts: Vec<String>,
+    /// Optional path-level restrictions for Zone 1 hosts.
+    ///
+    /// Each entry names a Zone 1 host and a list of allowed path prefixes.
+    /// Requests to that host on any other path receive 403.  Hosts without an
+    /// entry here allow all paths.
+    #[serde(default)]
+    pub zone1_path_rules: Vec<Zone1PathRule>,
     /// Zone 2 domain allowlist.  When non-empty, Zone 2 (public web) traffic
     /// is restricted to these hostnames (exact or subdomain match).  Any
     /// public host not on the list is blocked (treated as Zone 3).
@@ -64,6 +87,7 @@ impl Default for NetworkSection {
         Self {
             zone2_enabled: true,
             allow_hosts: Vec::new(),
+            zone1_path_rules: Vec::new(),
             zone2_allow_domains: Vec::new(),
             zone2_max_requests: None,
             zone2_max_bytes: None,
@@ -301,6 +325,29 @@ mod tests {
         let toml_str = "[sandbox]\nworkspace = \"/tmp/myproject\"\n";
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.sandbox.workspace, PathBuf::from("/tmp/myproject"));
+    }
+
+    #[test]
+    fn zone1_path_rules_round_trips() {
+        let toml_str = concat!(
+            "[sandbox]\nworkspace = \".\"\n[network]\nzone2_enabled = true\nallow_hosts = [\"api.anthropic.com\"]\n",
+            "[[network.zone1_path_rules]]\nhost = \"api.anthropic.com\"\npaths = [\"/v1/messages\", \"/v1/models\"]\n",
+        );
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.network.zone1_path_rules.len(), 1);
+        assert_eq!(cfg.network.zone1_path_rules[0].host, "api.anthropic.com");
+        assert_eq!(cfg.network.zone1_path_rules[0].paths, vec!["/v1/messages", "/v1/models"]);
+        // Round-trip.
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.network.zone1_path_rules.len(), 1);
+        assert_eq!(cfg2.network.zone1_path_rules[0].paths, cfg.network.zone1_path_rules[0].paths);
+    }
+
+    #[test]
+    fn zone1_path_rules_defaults_to_empty() {
+        let cfg = Config::default_config();
+        assert!(cfg.network.zone1_path_rules.is_empty());
     }
 
     #[test]
