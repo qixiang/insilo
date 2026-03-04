@@ -143,6 +143,10 @@ pub enum ProxySubcommand {
         #[arg(long)]
         blocked: bool,
 
+        /// Filter entries whose host contains this substring
+        #[arg(long, value_name = "PATTERN")]
+        host: Option<String>,
+
         /// Follow new entries as they are appended (like tail -f)
         #[arg(short, long)]
         follow: bool,
@@ -318,11 +322,12 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "log"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { workspace, last, zone, blocked, follow } => {
+                ProxySubcommand::Log { workspace, last, zone, blocked, host, follow } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(zone.is_none());
                     assert!(!blocked);
+                    assert!(host.is_none());
                     assert!(!follow);
                 }
                 other => panic!("expected Log, got {other:?}"),
@@ -342,6 +347,20 @@ mod tests {
                     assert_eq!(zone, Some(1u8));
                     assert_eq!(last, Some(5));
                     assert!(blocked);
+                }
+                other => panic!("expected Log, got {other:?}"),
+            },
+            _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_host_filter() {
+        let cli = Cli::parse_from(["insilo", "proxy", "log", "--host", "anthropic"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { host, .. } => {
+                    assert_eq!(host.as_deref(), Some("anthropic"));
                 }
                 other => panic!("expected Log, got {other:?}"),
             },
