@@ -130,28 +130,71 @@ fn read_auto_rules() -> Vec<AutoApproveRule> {
         .unwrap_or_default()
 }
 
+// ── Gate decision type ────────────────────────────────────────────────────────
+
+/// How a gate request was resolved.  Used by `append_log_entry` to produce
+/// the correct JSONL fields without a proliferation of boolean parameters.
+#[derive(Debug, Clone, Copy)]
+enum GateDecision {
+    /// Approved or denied by a human operator via the TUI.
+    Human(bool),
+    /// Matched an auto-approve rule — always approved.
+    Auto,
+    /// Exceeded the per-minute rate limit — always denied.
+    RateLimited,
+}
+
+impl GateDecision {
+    fn is_approved(self) -> bool {
+        matches!(self, GateDecision::Human(true) | GateDecision::Auto)
+    }
+}
+
 // ── Queue-based approver (production) ────────────────────────────────────────
 
-/// Build an approver closure that:
-/// 1. Checks `auto_rules` — if a rule matches, approves immediately (logged
-///    with `"auto": true`) without touching the TUI queue.
-/// 2. Otherwise, pushes the request onto the shared queue and blocks until
-///    the TUI operator responds (or the TUI exits, or timeout fires).
+/// Build an approver closure that (in order):
+/// 1. Checks `auto_rules` — if matched, approves immediately without queuing.
+/// 2. Checks the sliding-window rate limit — if exceeded, denies immediately.
+/// 3. Pushes the request onto the shared TUI queue and blocks until the
+///    operator responds (or the TUI exits, or the per-request timeout fires).
 fn make_queue_approver(
     queue: SharedQueue,
     running: Arc<AtomicBool>,
     log: Option<Arc<Mutex<fs::File>>>,
     timeout: Option<Duration>,
     auto_rules: Vec<AutoApproveRule>,
+    rate_limit: Option<u32>,
 ) -> impl Fn(&str, &str) -> Result<bool> {
     let counter = Arc::new(AtomicU64::new(0));
+    // Sliding window of call timestamps for rate limiting.
+    let call_times: Arc<Mutex<std::collections::VecDeque<Instant>>> =
+        Arc::new(Mutex::new(std::collections::VecDeque::new()));
+
     move |action: &str, details: &str| -> Result<bool> {
-        // ── Auto-approve fast path ─────────────────────────────────────────
+        // ── Auto-approve fast path (does not count against rate limit) ─────
         for rule in &auto_rules {
             if rule.matches(action, details) {
-                append_log_entry(&log, action, details, true, Instant::now(), true);
+                append_log_entry(&log, action, details, GateDecision::Auto, Instant::now());
                 return Ok(true);
             }
+        }
+
+        // ── Rate-limit check ──────────────────────────────────────────────
+        if let Some(limit) = rate_limit {
+            let mut times = call_times.lock().unwrap();
+            let cutoff = Instant::now() - Duration::from_secs(60);
+            times.retain(|&t| t > cutoff);
+            if times.len() >= limit as usize {
+                append_log_entry(
+                    &log,
+                    action,
+                    details,
+                    GateDecision::RateLimited,
+                    Instant::now(),
+                );
+                return Ok(false);
+            }
+            times.push_back(Instant::now());
         }
 
         if !running.load(Ordering::Relaxed) {
@@ -172,7 +215,13 @@ fn make_queue_approver(
         loop {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(approved) => {
-                    append_log_entry(&log, action, details, approved, arrived_at, false);
+                    append_log_entry(
+                        &log,
+                        action,
+                        details,
+                        GateDecision::Human(approved),
+                        arrived_at,
+                    );
                     return Ok(approved);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -186,7 +235,13 @@ fn make_queue_approver(
                     if let Some(t) = timeout {
                         if arrived_at.elapsed() >= t {
                             queue.lock().unwrap().retain(|r| r.id != id);
-                            append_log_entry(&log, action, details, false, arrived_at, false);
+                            append_log_entry(
+                                &log,
+                                action,
+                                details,
+                                GateDecision::Human(false),
+                                arrived_at,
+                            );
                             return Ok(false);
                         }
                     }
@@ -205,13 +260,18 @@ fn read_timeout() -> Option<Duration> {
     if secs == 0 { None } else { Some(Duration::from_secs(secs)) }
 }
 
+/// Parse the `INSILO_GATE_RATE_LIMIT` env var (calls per minute).
+fn read_rate_limit() -> Option<u32> {
+    let n: u32 = std::env::var("INSILO_GATE_RATE_LIMIT").ok()?.parse().ok()?;
+    if n == 0 { None } else { Some(n) }
+}
+
 fn append_log_entry(
     log: &Option<Arc<Mutex<fs::File>>>,
     action: &str,
     details: &str,
-    approved: bool,
+    decision: GateDecision,
     arrived_at: Instant,
-    is_auto: bool,
 ) {
     let Some(log) = log else { return };
     let ts = SystemTime::now()
@@ -219,16 +279,18 @@ fn append_log_entry(
         .unwrap_or_default()
         .as_secs();
     let wait_ms = arrived_at.elapsed().as_millis();
-    let decision = if approved { "approved" } else { "denied" };
+    let decision_str = if decision.is_approved() { "approved" } else { "denied" };
     let mut entry = json!({
         "ts": ts,
         "action": action,
         "details": details,
-        "decision": decision,
+        "decision": decision_str,
         "wait_ms": wait_ms,
     });
-    if is_auto {
-        entry["auto"] = serde_json::Value::Bool(true);
+    match decision {
+        GateDecision::Auto => { entry["auto"] = serde_json::Value::Bool(true); }
+        GateDecision::RateLimited => { entry["rate_limited"] = serde_json::Value::Bool(true); }
+        GateDecision::Human(_) => {}
     }
     let line = serde_json::to_string(&entry).unwrap_or_default();
     if let Ok(mut f) = log.lock() {
@@ -362,6 +424,7 @@ fn main() -> Result<()> {
     let log = open_log_file();
     let timeout = read_timeout();
     let auto_rules = read_auto_rules();
+    let rate_limit = read_rate_limit();
 
     // Spawn the ratatui TUI on a background thread.
     // It draws on /dev/tty (independent of the MCP stdin/stdout pipes).
@@ -376,8 +439,14 @@ fn main() -> Result<()> {
     };
 
     // Run the MCP JSON-RPC loop on the main thread.
-    let approver =
-        make_queue_approver(Arc::clone(&queue), Arc::clone(&running), log, timeout, auto_rules);
+    let approver = make_queue_approver(
+        Arc::clone(&queue),
+        Arc::clone(&running),
+        log,
+        timeout,
+        auto_rules,
+        rate_limit,
+    );
     let mcp_result = run(io::stdin().lock(), &mut io::stdout().lock(), approver);
 
     // Signal TUI to exit (handles the case where stdin closed first).
@@ -558,7 +627,7 @@ mod tests {
             move |action, details| {
                 let n = calls.fetch_add(1, Ordering::Relaxed);
                 let approved = n == 0; // approve first, deny second
-                append_log_entry(&log, action, details, approved, Instant::now(), false);
+                append_log_entry(&log, action, details, GateDecision::Human(approved), Instant::now());
                 Ok(approved)
             },
         )
@@ -595,6 +664,7 @@ mod tests {
             None,
             Some(Duration::from_millis(1)),
             vec![],
+            None,
         );
         let result = approver("bash", "rm -rf /").unwrap();
         assert!(!result, "should be denied by timeout");
@@ -607,7 +677,7 @@ mod tests {
     fn make_approver_with_rules(rules: Vec<AutoApproveRule>) -> impl Fn(&str, &str) -> Result<bool> {
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         let running = Arc::new(AtomicBool::new(true));
-        make_queue_approver(Arc::clone(&queue), running, None, None, rules)
+        make_queue_approver(Arc::clone(&queue), running, None, None, rules, None)
     }
 
     #[test]
@@ -648,6 +718,7 @@ mod tests {
             None,
             None,
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            None,
         );
         // Auto-approve bypasses the running check entirely.
         assert!(approver("read_file", "/workspace/file.rs").unwrap());
@@ -671,6 +742,7 @@ mod tests {
             log,
             None,
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            None,
         );
 
         let result = approver("read_file", "/workspace/main.rs").unwrap();
@@ -690,12 +762,80 @@ mod tests {
         let log_path = log_file.path().to_path_buf();
         let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
 
-        // Directly call append_log_entry with is_auto=false and verify field absent.
-        append_log_entry(&log, "bash", "ls /tmp", true, Instant::now(), false);
+        // Directly call append_log_entry with Human decision and verify auto field absent.
+        append_log_entry(&log, "bash", "ls /tmp", GateDecision::Human(true), Instant::now());
 
         let content = std::fs::read_to_string(&log_path).unwrap();
         let entry: Value = serde_json::from_str(content.trim()).unwrap();
         assert_eq!(entry["decision"], "approved");
         assert!(entry["auto"].is_null(), "auto field should be absent for human decisions");
+    }
+
+    // ── Rate-limit tests ──────────────────────────────────────────────────────
+
+    #[test]
+    fn rate_limit_auto_denies_when_exceeded() {
+        // running=false so the queue path returns an error immediately.
+        // This lets us test the rate limit without a real TUI.
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(false));
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![],
+            Some(1), // 1 call per minute
+        );
+        // First call: under limit → reaches the queue path → running=false → error.
+        let r1 = approver("bash", "ls /tmp");
+        assert!(r1.is_err(), "first call queued but errors because running=false");
+        // Second call: limit reached (1 call already in window) → immediate Ok(false).
+        let r2 = approver("bash", "rm -rf /").unwrap();
+        assert!(!r2, "should be rate-limited denied");
+        // Rate-limited call never entered the queue.
+        assert!(queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rate_limit_does_not_count_auto_approved() {
+        // Auto-approved calls bypass the rate-limit counter entirely.
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(false));
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            Some(1), // tight limit
+        );
+        // 3 auto-approved calls; none count against the rate limit.
+        for _ in 0..3 {
+            assert!(approver("read_file", "/f").unwrap());
+        }
+        // Queue still empty; no rate-limit denial triggered.
+        assert!(queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rate_limit_writes_rate_limited_to_log() {
+        let log_file = tempfile::NamedTempFile::new().unwrap();
+        let log_path = log_file.path().to_path_buf();
+        let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
+
+        append_log_entry(
+            &log,
+            "bash",
+            "rm -rf /",
+            GateDecision::RateLimited,
+            Instant::now(),
+        );
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        let entry: Value = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(entry["decision"], "denied");
+        assert_eq!(entry["rate_limited"], true);
+        assert!(entry["auto"].is_null(), "auto field absent for rate-limited entries");
     }
 }

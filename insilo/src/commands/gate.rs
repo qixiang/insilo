@@ -151,6 +151,8 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let denied = total - approved;
     let auto_approved =
         entries.iter().filter(|e| e["auto"].as_bool() == Some(true)).count();
+    let rate_limited =
+        entries.iter().filter(|e| e["rate_limited"].as_bool() == Some(true)).count();
 
     // Count by action.
     let mut action_counts: HashMap<&str, usize> = HashMap::new();
@@ -182,6 +184,11 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     } else {
         String::new()
     };
+    let rl_suffix = if rate_limited > 0 {
+        format!("  ({rate_limited} rate-limited)")
+    } else {
+        String::new()
+    };
     if color {
         let _ = writeln!(
             out,
@@ -189,11 +196,11 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
         );
         let _ = writeln!(
             out,
-            "  \x1b[31mDenied:   {denied:<5}\x1b[0m  \x1b[2m({denied_pct:.1}%)\x1b[0m"
+            "  \x1b[31mDenied:   {denied:<5}\x1b[0m  \x1b[2m({denied_pct:.1}%){rl_suffix}\x1b[0m"
         );
     } else {
         let _ = writeln!(out, "  Approved: {approved:<5}  ({approved_pct:.1}%){auto_suffix}");
-        let _ = writeln!(out, "  Denied:   {denied:<5}  ({denied_pct:.1}%)");
+        let _ = writeln!(out, "  Denied:   {denied:<5}  ({denied_pct:.1}%){rl_suffix}");
     }
     let _ = writeln!(out);
 
@@ -260,9 +267,16 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
         detail_line.to_owned()
     };
 
-    // Auto-approved entries show "AUTO    " instead of "APPROVED".
+    // Auto-approved → "AUTO    " (cyan); rate-limited → "RATELIM" (magenta); others as-is.
     let is_auto = val["auto"].as_bool() == Some(true);
-    let decision_label = if is_auto { "AUTO" } else { &decision.to_uppercase() };
+    let is_rate_limited = val["rate_limited"].as_bool() == Some(true);
+    let decision_label = if is_auto {
+        "AUTO"
+    } else if is_rate_limited {
+        "RATELIM"
+    } else {
+        &decision.to_uppercase()
+    };
     let decision_padded = format!("{decision_label:<8}");
 
     if color {
@@ -273,6 +287,8 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
             } else {
                 format!("\x1b[32m{decision_padded}\x1b[0m") // green for human-approved
             }
+        } else if is_rate_limited {
+            format!("\x1b[35m{decision_padded}\x1b[0m") // magenta for rate-limited
         } else {
             format!("\x1b[31m{decision_padded}\x1b[0m")
         };

@@ -62,6 +62,7 @@ impl McpJsonGuard {
         gate_binary: &Path,
         timeout_secs: Option<u64>,
         auto_rules: &[crate::config::GateAutoApproveRule],
+        max_calls_per_minute: Option<u32>,
     ) -> anyhow::Result<Self> {
         let workspace_canon =
             workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
@@ -102,6 +103,12 @@ impl McpJsonGuard {
             env.insert(
                 "INSILO_GATE_AUTO_RULES".into(),
                 serde_json::Value::String(serde_json::to_string(auto_rules)?),
+            );
+        }
+        if let Some(limit) = max_calls_per_minute {
+            env.insert(
+                "INSILO_GATE_RATE_LIMIT".into(),
+                serde_json::Value::String(limit.to_string()),
             );
         }
 
@@ -266,6 +273,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             &gate_bin,
             cfg.gate.timeout_secs,
             &cfg.gate.auto_approve,
+            cfg.gate.max_calls_per_minute,
         )?);
         info!(binary = %gate_bin.display(), "gate: enabled");
     } else {

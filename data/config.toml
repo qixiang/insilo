@@ -21,6 +21,9 @@ enabled = false
 # [[gate.auto_approve]]
 # action = "bash"
 # pattern = "ls "               # approve bash calls containing "ls "
+# Rate limit: auto-deny calls that exceed this many per minute (auto-approved
+# calls are excluded from the count).  Default: no limit.
+# max_calls_per_minute = 60
 
 [security]
 seccomp = true

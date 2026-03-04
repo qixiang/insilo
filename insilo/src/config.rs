@@ -116,11 +116,23 @@ pub struct GateSection {
     /// `"auto": true` and immediately approved.
     #[serde(default)]
     pub auto_approve: Vec<GateAutoApproveRule>,
+    /// Maximum number of gate calls allowed per minute across the whole session.
+    /// Calls that exceed this rate are denied immediately (logged with
+    /// `"rate_limited": true`) without queuing for human review.
+    /// Auto-approved calls do not count toward this limit.
+    /// `None` (the default) imposes no rate limit.
+    #[serde(default)]
+    pub max_calls_per_minute: Option<u32>,
 }
 
 impl Default for GateSection {
     fn default() -> Self {
-        Self { enabled: false, timeout_secs: None, auto_approve: Vec::new() }
+        Self {
+            enabled: false,
+            timeout_secs: None,
+            auto_approve: Vec::new(),
+            max_calls_per_minute: None,
+        }
     }
 }
 
