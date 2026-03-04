@@ -21,6 +21,7 @@ fn main() {
     let exit_code = match cli.command {
         Command::Run(args) => commands::run::run(args),
         Command::Config(args) => commands::config::config(args.subcommand),
+        Command::Gate(args) => commands::gate::gate(args),
     };
     std::process::exit(exit_code);
 }

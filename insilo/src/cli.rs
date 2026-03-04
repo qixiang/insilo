@@ -17,6 +17,8 @@ pub enum Command {
     Run(RunArgs),
     /// Show or validate configuration
     Config(ConfigArgs),
+    /// Gate management (audit log, etc.)
+    Gate(GateArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -43,6 +45,30 @@ pub enum ConfigSubcommand {
         /// Config file path
         #[arg(short, long, value_name = "FILE")]
         config: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(clap::Args, Debug)]
+pub struct GateArgs {
+    #[command(subcommand)]
+    pub subcommand: GateSubcommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GateSubcommand {
+    /// Pretty-print the gate audit log (workspace/insilo-gate.jsonl)
+    Log {
+        /// Workspace directory containing insilo-gate.jsonl (default: .)
+        #[arg(short, long, value_name = "DIR", default_value = ".")]
+        workspace: std::path::PathBuf,
+
+        /// Show only the last N entries
+        #[arg(short = 'n', long, value_name = "N")]
+        last: Option<usize>,
+
+        /// Follow new entries as they are appended (like tail -f)
+        #[arg(short, long)]
+        follow: bool,
     },
 }
 
@@ -82,6 +108,38 @@ mod tests {
                 ConfigSubcommand::Show { config } => assert!(config.is_none()),
             },
             _ => panic!("expected Config"),
+        }
+    }
+
+    #[test]
+    fn parse_gate_log_defaults() {
+        let cli = Cli::parse_from(["insilo", "gate", "log"]);
+        match cli.command {
+            Command::Gate(a) => match a.subcommand {
+                GateSubcommand::Log { workspace, last, follow } => {
+                    assert_eq!(workspace, std::path::PathBuf::from("."));
+                    assert!(last.is_none());
+                    assert!(!follow);
+                }
+            },
+            _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_gate_log_with_options() {
+        let cli = Cli::parse_from([
+            "insilo", "gate", "log", "--workspace", "/tmp/ws", "--last", "20", "--follow",
+        ]);
+        match cli.command {
+            Command::Gate(a) => match a.subcommand {
+                GateSubcommand::Log { workspace, last, follow } => {
+                    assert_eq!(workspace, std::path::PathBuf::from("/tmp/ws"));
+                    assert_eq!(last, Some(20));
+                    assert!(follow);
+                }
+            },
+            _ => panic!("expected Gate"),
         }
     }
 }
