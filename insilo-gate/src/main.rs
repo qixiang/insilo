@@ -152,6 +152,9 @@ enum GateDecision {
     AutoDeny,
     /// Exceeded the per-minute rate limit — always denied.
     RateLimited,
+    /// TUI exited while the request was pending (or before it was queued).
+    /// The request is denied so the agent receives a clean response.
+    TuiExited,
 }
 
 impl GateDecision {
@@ -218,7 +221,9 @@ fn make_queue_approver(
         }
 
         if !running.load(Ordering::Relaxed) {
-            return Err(anyhow::anyhow!("insilo-gate: TUI has exited"));
+            let arrived_at = Instant::now();
+            append_log_entry(&log, action, details, GateDecision::TuiExited, arrived_at);
+            return Ok(false);
         }
         let id = counter.fetch_add(1, Ordering::Relaxed);
         let arrived_at = Instant::now();
@@ -247,9 +252,14 @@ fn make_queue_approver(
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if !running.load(Ordering::Relaxed) {
                         queue.lock().unwrap().retain(|r| r.id != id);
-                        return Err(anyhow::anyhow!(
-                            "insilo-gate: TUI exited while waiting for approval"
-                        ));
+                        append_log_entry(
+                            &log,
+                            action,
+                            details,
+                            GateDecision::TuiExited,
+                            arrived_at,
+                        );
+                        return Ok(false);
                     }
                     // Auto-deny when the per-request timeout has elapsed.
                     if let Some(t) = timeout {
@@ -267,7 +277,15 @@ fn make_queue_approver(
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(anyhow::anyhow!("insilo-gate: approval channel disconnected"));
+                    queue.lock().unwrap().retain(|r| r.id != id);
+                    append_log_entry(
+                        &log,
+                        action,
+                        details,
+                        GateDecision::TuiExited,
+                        arrived_at,
+                    );
+                    return Ok(false);
                 }
             }
         }
@@ -311,6 +329,7 @@ fn append_log_entry(
         GateDecision::Auto => { entry["auto"] = serde_json::Value::Bool(true); }
         GateDecision::AutoDeny => { entry["auto_deny"] = serde_json::Value::Bool(true); }
         GateDecision::RateLimited => { entry["rate_limited"] = serde_json::Value::Bool(true); }
+        GateDecision::TuiExited => { entry["tui_exited"] = serde_json::Value::Bool(true); }
         GateDecision::Human(_) => {}
     }
     let line = serde_json::to_string(&entry).unwrap_or_default();
@@ -747,8 +766,8 @@ mod tests {
         );
         // Auto-approve bypasses the running check entirely.
         assert!(approver("read_file", "/workspace/file.rs").unwrap());
-        // Non-matching action falls through to queue path; running=false → error.
-        assert!(approver("bash", "ls /tmp").is_err());
+        // Non-matching action falls through to queue path; running=false → Ok(false) (TUI exited).
+        assert!(!approver("bash", "ls /tmp").unwrap());
         // Queue must remain empty (auto-approved item never entered it).
         assert!(queue.lock().unwrap().is_empty());
     }
@@ -801,7 +820,7 @@ mod tests {
 
     #[test]
     fn rate_limit_auto_denies_when_exceeded() {
-        // running=false so the queue path returns an error immediately.
+        // running=false so the queue path returns Ok(false) (TUI-exited denial) immediately.
         // This lets us test the rate limit without a real TUI.
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         let running = Arc::new(AtomicBool::new(false));
@@ -814,10 +833,10 @@ mod tests {
             Some(1), // 1 call per minute
             vec![],
         );
-        // First call: under limit → reaches the queue path → running=false → error.
-        let r1 = approver("bash", "ls /tmp");
-        assert!(r1.is_err(), "first call queued but errors because running=false");
-        // Second call: limit reached (1 call already in window) → immediate Ok(false).
+        // First call: under rate limit → reaches queue path → running=false → Ok(false).
+        let r1 = approver("bash", "ls /tmp").unwrap();
+        assert!(!r1, "first call denied because TUI is not running");
+        // Second call: rate limit reached (1 call already in window) → immediate Ok(false).
         let r2 = approver("bash", "rm -rf /").unwrap();
         assert!(!r2, "should be rate-limited denied");
         // Rate-limited call never entered the queue.
@@ -873,7 +892,8 @@ mod tests {
         deny_rules: Vec<AutoApproveRule>,
     ) -> impl Fn(&str, &str) -> Result<bool> {
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
-        let running = Arc::new(AtomicBool::new(false)); // running=false: non-matching falls to error
+        // running=false: non-matching falls to TUI-exited denial (Ok(false))
+        let running = Arc::new(AtomicBool::new(false));
         make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, deny_rules)
     }
 
@@ -886,8 +906,8 @@ mod tests {
         // Matched rule → denied immediately (Ok(false)), not an error.
         assert!(!approver("file_delete", "/etc/passwd").unwrap());
         assert!(!approver("file_delete", "").unwrap());
-        // Non-matching action → reaches queue path → running=false → error.
-        assert!(approver("bash", "ls").is_err());
+        // Non-matching action → reaches queue path → running=false → Ok(false) (TUI exited).
+        assert!(!approver("bash", "ls").unwrap());
     }
 
     #[test]
@@ -938,6 +958,43 @@ mod tests {
         assert_eq!(entry["auto_deny"], true);
         assert!(entry["auto"].is_null(), "auto field absent for auto-deny entries");
         assert!(entry["rate_limited"].is_null(), "rate_limited absent for auto-deny entries");
+    }
+
+    #[test]
+    fn tui_exited_writes_tui_exited_true_to_log() {
+        let log_file = tempfile::NamedTempFile::new().unwrap();
+        let log_path = log_file.path().to_path_buf();
+        let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
+
+        append_log_entry(
+            &log,
+            "bash",
+            "ls /tmp",
+            GateDecision::TuiExited,
+            Instant::now(),
+        );
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        let entry: Value = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(entry["decision"], "denied");
+        assert_eq!(entry["tui_exited"], true);
+        assert!(entry["auto"].is_null());
+        assert!(entry["rate_limited"].is_null());
+    }
+
+    #[test]
+    fn tui_exited_before_queue_returns_ok_false() {
+        // When the TUI is not running, requests should be denied immediately
+        // (Ok(false)) rather than returning an error, so the agent receives
+        // a clean "denied" tool response.
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(false));
+        let approver =
+            make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, vec![]);
+        let result = approver("bash", "ls /tmp");
+        assert!(result.is_ok(), "should return Ok, not Err");
+        assert!(!result.unwrap(), "should be denied");
+        assert!(queue.lock().unwrap().is_empty(), "nothing should be queued");
     }
 
     #[test]
