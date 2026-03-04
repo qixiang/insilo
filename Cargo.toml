@@ -1,5 +1,5 @@
 [workspace]
-members = ["insilo", "insilo-sandbox", "insilo-proxy"]
+members = ["insilo", "insilo-sandbox", "insilo-proxy", "insilo-gate"]
 resolver = "2"
 
 [workspace.dependencies]
