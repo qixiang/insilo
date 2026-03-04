@@ -54,8 +54,10 @@ struct McpJsonGuard {
 
 impl McpJsonGuard {
     fn setup(workspace: &Path, gate_binary: &Path) -> anyhow::Result<Self> {
-        let path = workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf())
-            .join(".mcp.json");
+        let workspace_canon =
+            workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+        let path = workspace_canon.join(".mcp.json");
+        let log_path = workspace_canon.join("insilo-gate.jsonl");
 
         if path.exists() {
             let content = std::fs::read_to_string(&path).unwrap_or_default();
@@ -70,14 +72,17 @@ impl McpJsonGuard {
         }
 
         // Write a minimal .mcp.json for Claude Code.
+        // INSILO_GATE_LOG tells the gate where to append its JSONL audit log.
         let binary = gate_binary.display();
+        let log = log_path.display();
         let json = format!(
             "{{\n  \"mcpServers\": {{\n    \"insilo-gate\": {{\n      \
-             \"command\": \"{binary}\",\n      \"args\": [],\n      \"env\": {{}}\n    \
+             \"command\": \"{binary}\",\n      \"args\": [],\n      \
+             \"env\": {{ \"INSILO_GATE_LOG\": \"{log}\" }}\n    \
              }}\n  }}\n}}\n"
         );
         std::fs::write(&path, json)?;
-        info!(path = %path.display(), "gate: wrote .mcp.json");
+        info!(path = %path.display(), log = %log_path.display(), "gate: wrote .mcp.json");
         Ok(Self { created: Some(path) })
     }
 }

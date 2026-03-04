@@ -13,12 +13,13 @@
 
 use std::{
     collections::VecDeque,
+    fs,
     io::{self, BufRead, Write},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Result;
@@ -111,6 +112,7 @@ fn tool_schema() -> Value {
 fn make_queue_approver(
     queue: SharedQueue,
     running: Arc<AtomicBool>,
+    log: Option<Arc<Mutex<fs::File>>>,
 ) -> impl Fn(&str, &str) -> Result<bool> {
     let counter = Arc::new(AtomicU64::new(0));
     move |action: &str, details: &str| -> Result<bool> {
@@ -118,19 +120,23 @@ fn make_queue_approver(
             return Err(anyhow::anyhow!("insilo-gate: TUI has exited"));
         }
         let id = counter.fetch_add(1, Ordering::Relaxed);
+        let arrived_at = Instant::now();
         let (tx, rx) = std::sync::mpsc::sync_channel(0);
         queue.lock().unwrap().push_back(PendingRequest {
             id,
             action: action.to_owned(),
             details: details.to_owned(),
-            arrived_at: Instant::now(),
+            arrived_at,
             respond: tx,
         });
         // Poll for the TUI's decision, checking the running flag every 50 ms
         // so we notice quickly when the operator quits.
         loop {
             match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(approved) => return Ok(approved),
+                Ok(approved) => {
+                    append_log_entry(&log, action, details, approved, arrived_at);
+                    return Ok(approved);
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if !running.load(Ordering::Relaxed) {
                         // Remove our (now-orphaned) request and bail.
@@ -145,6 +151,33 @@ fn make_queue_approver(
                 }
             }
         }
+    }
+}
+
+fn append_log_entry(
+    log: &Option<Arc<Mutex<fs::File>>>,
+    action: &str,
+    details: &str,
+    approved: bool,
+    arrived_at: Instant,
+) {
+    let Some(log) = log else { return };
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let wait_ms = arrived_at.elapsed().as_millis();
+    let decision = if approved { "approved" } else { "denied" };
+    let line = serde_json::to_string(&json!({
+        "ts": ts,
+        "action": action,
+        "details": details,
+        "decision": decision,
+        "wait_ms": wait_ms,
+    }))
+    .unwrap_or_default();
+    if let Ok(mut f) = log.lock() {
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -255,9 +288,23 @@ pub fn run(
     Ok(())
 }
 
+/// Open the audit log file specified by `INSILO_GATE_LOG` (append mode).
+/// Returns `None` if the env var is unset or the file cannot be opened.
+fn open_log_file() -> Option<Arc<Mutex<fs::File>>> {
+    let path = std::env::var("INSILO_GATE_LOG").ok()?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| eprintln!("insilo-gate: cannot open log file {path:?}: {e}"))
+        .ok()?;
+    Some(Arc::new(Mutex::new(file)))
+}
+
 fn main() -> Result<()> {
     let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
     let running = Arc::new(AtomicBool::new(true));
+    let log = open_log_file();
 
     // Spawn the ratatui TUI on a background thread.
     // It draws on /dev/tty (independent of the MCP stdin/stdout pipes).
@@ -272,7 +319,7 @@ fn main() -> Result<()> {
     };
 
     // Run the MCP JSON-RPC loop on the main thread.
-    let approver = make_queue_approver(Arc::clone(&queue), Arc::clone(&running));
+    let approver = make_queue_approver(Arc::clone(&queue), Arc::clone(&running), log);
     let mcp_result = run(io::stdin().lock(), &mut io::stdout().lock(), approver);
 
     // Signal TUI to exit (handles the case where stdin closed first).
@@ -431,5 +478,47 @@ mod tests {
         assert_eq!(msgs[0]["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(msgs[1]["result"]["tools"][0]["name"], "gate");
         assert_eq!(msgs[2]["result"]["isError"], false);
+    }
+
+    #[test]
+    fn audit_log_written_on_approve_and_deny() {
+        let log_file = tempfile::NamedTempFile::new().unwrap();
+        let log_path = log_file.path().to_path_buf();
+        let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
+
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gate","arguments":{"action":"bash","details":"ls /tmp"}}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"gate","arguments":{"action":"file_delete","details":"/etc/passwd"}}}"#,
+        );
+
+        // `run` requires `Fn`, so use an atomic counter for the call sequence.
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let mut out: Vec<u8> = Vec::new();
+        run(
+            input.as_bytes(),
+            &mut out,
+            move |action, details| {
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                let approved = n == 0; // approve first, deny second
+                append_log_entry(&log, action, details, approved, Instant::now());
+                Ok(approved)
+            },
+        )
+        .unwrap();
+
+        let log_content = std::fs::read_to_string(&log_path).unwrap();
+        let entries: Vec<Value> = log_content
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["action"], "bash");
+        assert_eq!(entries[0]["decision"], "approved");
+        assert!(entries[0]["ts"].as_u64().unwrap() > 0);
+        assert!(entries[0]["wait_ms"].as_u64().is_some());
+        assert_eq!(entries[1]["action"], "file_delete");
+        assert_eq!(entries[1]["decision"], "denied");
     }
 }
