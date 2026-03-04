@@ -1,19 +1,45 @@
-//! insilo-gate — MCP stdio server that gates tool calls behind human approval.
+//! insilo-gate — MCP stdio server with a ratatui TUI for human-in-the-loop approval.
 //!
 //! Wire protocol: newline-delimited JSON-RPC 2.0 over stdin/stdout (MCP
 //! `stdio` transport, protocol version 2024-11-05).
 //!
-//! Exposed tool: `gate(action: string, details: string) -> {approved: bool}`
+//! Exposed tool: `gate(action: string, details: string) -> approved | denied`
 //!
-//! When the agent calls `gate`, the server writes a prompt to `/dev/tty` and
-//! reads a Y/n answer from `/dev/tty`.  stdin/stdout remain clean JSON-RPC.
+//! Production: a ratatui TUI runs on a background thread, displays pending
+//! requests on `/dev/tty`, and lets the operator approve or deny with y/n.
+//! stdin/stdout remain clean JSON-RPC pipes.
 //!
-//! For testing the `approver` callback is injected so no real tty is needed.
+//! Tests: inject a mock `approver` closure — no tty or TUI needed.
 
-use std::io::{self, BufRead, BufWriter, Write};
+use std::{
+    collections::VecDeque,
+    io::{self, BufRead, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+mod tui;
+
+// ── Shared types ──────────────────────────────────────────────────────────────
+
+/// A gate request waiting for operator approval.
+pub struct PendingRequest {
+    /// Unique request id (for queue cleanup on TUI exit).
+    pub id: u64,
+    pub action: String,
+    pub details: String,
+    /// Send `true` (approved) or `false` (denied) to unblock the MCP handler.
+    pub respond: std::sync::mpsc::SyncSender<bool>,
+}
+
+pub type SharedQueue = Arc<Mutex<VecDeque<PendingRequest>>>;
 
 // ── JSON-RPC types ────────────────────────────────────────────────────────────
 
@@ -76,39 +102,56 @@ fn tool_schema() -> Value {
     })
 }
 
-// ── TTY approval ──────────────────────────────────────────────────────────────
+// ── Queue-based approver (production) ────────────────────────────────────────
 
-/// Ask the operator for approval by writing a prompt to `/dev/tty` and reading
-/// the answer from `/dev/tty`.  This works even when stdin/stdout are the
-/// MCP JSON-RPC pipes, because `/dev/tty` directly addresses the terminal.
-pub fn tty_approve(action: &str, details: &str) -> Result<bool> {
-    let tty_out = std::fs::OpenOptions::new().write(true).open("/dev/tty")?;
-    let mut tty_out = BufWriter::new(tty_out);
-    let tty_in = std::fs::OpenOptions::new().read(true).open("/dev/tty")?;
-
-    writeln!(
-        tty_out,
-        "\n\x1b[1;33m╔══ insilo-gate: approval required ══╗\x1b[0m"
-    )?;
-    writeln!(tty_out, "\x1b[1mAction :\x1b[0m  {action}")?;
-    writeln!(tty_out, "\x1b[1mDetails:\x1b[0m  {details}")?;
-    write!(tty_out, "\x1b[1mApprove? [y/N] → \x1b[0m")?;
-    tty_out.flush()?;
-
-    let mut answer = String::new();
-    io::BufReader::new(tty_in).read_line(&mut answer)?;
-    writeln!(tty_out)?;
-    tty_out.flush()?;
-
-    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+/// Build an approver closure that pushes requests onto the shared queue and
+/// blocks until the TUI operator responds (or the TUI exits).
+fn make_queue_approver(
+    queue: SharedQueue,
+    running: Arc<AtomicBool>,
+) -> impl Fn(&str, &str) -> Result<bool> {
+    let counter = Arc::new(AtomicU64::new(0));
+    move |action: &str, details: &str| -> Result<bool> {
+        if !running.load(Ordering::Relaxed) {
+            return Err(anyhow::anyhow!("insilo-gate: TUI has exited"));
+        }
+        let id = counter.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        queue.lock().unwrap().push_back(PendingRequest {
+            id,
+            action: action.to_owned(),
+            details: details.to_owned(),
+            respond: tx,
+        });
+        // Poll for the TUI's decision, checking the running flag every 50 ms
+        // so we notice quickly when the operator quits.
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(approved) => return Ok(approved),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if !running.load(Ordering::Relaxed) {
+                        // Remove our (now-orphaned) request and bail.
+                        queue.lock().unwrap().retain(|r| r.id != id);
+                        return Err(anyhow::anyhow!(
+                            "insilo-gate: TUI exited while waiting for approval"
+                        ));
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(anyhow::anyhow!("insilo-gate: approval channel disconnected"));
+                }
+            }
+        }
+    }
 }
 
-// ── Event loop ────────────────────────────────────────────────────────────────
+// ── MCP event loop ────────────────────────────────────────────────────────────
 
 /// Run the MCP gate server.
 ///
 /// `approver(action, details) -> bool` is called for every `gate` tool call.
-/// In production pass [`tty_approve`]; in tests pass a closure.
+/// In production pass a closure from [`make_queue_approver`]; in tests pass
+/// any mock closure — no tty or TUI is needed.
 pub fn run(
     input: impl BufRead,
     output: &mut impl Write,
@@ -123,7 +166,6 @@ pub fn run(
         let req: RpcRequest = match serde_json::from_str(&line) {
             Ok(r) => r,
             Err(e) => {
-                // Parse error: use null id as per JSON-RPC spec.
                 send_error(output, &Value::Null, -32700, &format!("parse error: {e}"))?;
                 continue;
             }
@@ -145,7 +187,6 @@ pub fn run(
                 )?;
             }
 
-            // Notifications: no response.
             "notifications/initialized" | "notifications/cancelled" => {}
 
             "ping" => {
@@ -201,14 +242,8 @@ pub fn run(
 
             // ── Unknown method ────────────────────────────────────────────
             other => {
-                // Only send a response for requests (not notifications).
                 if req.id.is_some() {
-                    send_error(
-                        output,
-                        &id,
-                        -32601,
-                        &format!("method not found: {other}"),
-                    )?;
+                    send_error(output, &id, -32601, &format!("method not found: {other}"))?;
                 }
             }
         }
@@ -218,9 +253,36 @@ pub fn run(
 }
 
 fn main() -> Result<()> {
-    let stdin = io::stdin().lock();
-    let mut stdout = io::stdout().lock();
-    run(stdin, &mut stdout, tty_approve)
+    let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+    let running = Arc::new(AtomicBool::new(true));
+
+    // Spawn the ratatui TUI on a background thread.
+    // It draws on /dev/tty (independent of the MCP stdin/stdout pipes).
+    let tui_handle = {
+        let queue = Arc::clone(&queue);
+        let running = Arc::clone(&running);
+        std::thread::spawn(move || {
+            let result = tui::run_tui(queue, Arc::clone(&running));
+            running.store(false, Ordering::Relaxed);
+            result
+        })
+    };
+
+    // Run the MCP JSON-RPC loop on the main thread.
+    let approver = make_queue_approver(Arc::clone(&queue), Arc::clone(&running));
+    let mcp_result = run(io::stdin().lock(), &mut io::stdout().lock(), approver);
+
+    // Signal TUI to exit (handles the case where stdin closed first).
+    running.store(false, Ordering::Relaxed);
+
+    // Wait for the TUI thread to clean up and restore the terminal.
+    match tui_handle.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("insilo-gate: TUI error: {e}"),
+        Err(_) => eprintln!("insilo-gate: TUI thread panicked"),
+    }
+
+    mcp_result
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -362,8 +424,6 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gate","arguments":{"action":"bash","details":"echo hello"}}}"#,
         );
         let msgs = roundtrip(input, |_, _| Ok(true));
-        // initialize response + tools/list response + gate response = 3
-        // (notification produces no response)
         assert_eq!(msgs.len(), 3);
         assert_eq!(msgs[0]["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(msgs[1]["result"]["tools"][0]["name"], "gate");
