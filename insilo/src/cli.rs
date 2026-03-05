@@ -103,6 +103,14 @@ pub struct RunArgs {
     #[arg(long)]
     pub gate: bool,
 
+    /// Disable seccomp-BPF syscall filtering for this session (for debugging)
+    #[arg(long)]
+    pub no_seccomp: bool,
+
+    /// Disable Landlock filesystem isolation for this session (for debugging)
+    #[arg(long)]
+    pub no_landlock: bool,
+
     /// Suppress the startup banner (useful for scripts and CI)
     #[arg(long)]
     pub quiet: bool,
@@ -437,6 +445,30 @@ mod tests {
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.zone2_allow, vec!["pypi.org", "docs.python.org"]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_no_seccomp_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--no-seccomp", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.no_seccomp);
+                assert!(!args.no_landlock);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_no_landlock_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--no-landlock", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(!args.no_seccomp);
+                assert!(args.no_landlock);
             }
             _ => panic!("expected Run"),
         }

@@ -269,6 +269,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     if args.gate {
         cfg.gate.enabled = true;
     }
+    if args.no_seccomp {
+        cfg.security.seccomp = false;
+    }
     // Load --env-file before --secret so --secret can override individual keys.
     if let Some(env_path) = &args.env_file {
         let content = std::fs::read_to_string(env_path)
@@ -437,8 +440,10 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         "starting sandbox"
     );
 
+    let landlock_enabled = !args.no_landlock;
+
     if !args.quiet {
-        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration);
+        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration, landlock_enabled);
     }
 
     // ── Build child Command ─────────────────────────────────────────────────
@@ -480,7 +485,8 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let exit_code = if namespace_enabled {
         run_with_namespace(
             cmd,
-            cfg.security.seccomp,
+            seccomp_enabled,
+            landlock_enabled,
             workspace,
             NetnsSetup::new(proxy_port, dns_port),
             proxy_std,
@@ -494,7 +500,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             timeout_duration,
         )
     } else {
-        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file, zone2_limiter, timeout_duration)
+        run_default(cmd, workspace, seccomp_enabled, landlock_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file, zone2_limiter, timeout_duration)
     };
 
     // Print gate session summary after the agent exits.
@@ -558,7 +564,7 @@ fn fmt_proxy_bytes(bytes: u64) -> String {
 }
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
-fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>) {
+fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>, landlock_enabled: bool) {
     use std::io::{IsTerminal, Write};
 
     let color = std::io::stderr().is_terminal();
@@ -653,7 +659,8 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
     } else {
         String::new()
     };
-    let _ = writeln!(err, "  namespace  {ns_str}    seccomp  {sc_str}{timeout_str}");
+    let ll_str = if landlock_enabled { on.as_str() } else { off.as_str() };
+    let _ = writeln!(err, "  namespace  {ns_str}    seccomp  {sc_str}    landlock  {ll_str}{timeout_str}");
 
     // Gate.
     if cfg.gate.enabled {
@@ -690,6 +697,7 @@ fn run_default(
     mut cmd: std::process::Command,
     workspace: std::path::PathBuf,
     seccomp_enabled: bool,
+    landlock_enabled: bool,
     proxy_std: std::net::TcpListener,
     dns_std: std::net::UdpSocket,
     classifier: ZoneClassifier,
@@ -707,8 +715,10 @@ fn run_default(
     // Single-threaded at this point — safe for Landlock and seccomp.
     unsafe {
         cmd.pre_exec(move || {
-            landlock_apply(&ll_cfg)
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            if landlock_enabled {
+                landlock_apply(&ll_cfg)
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+            }
             if seccomp_enabled {
                 let sc_cfg = SeccompConfig { profile: SeccompProfile::Strict };
                 seccomp_apply(&sc_cfg)
@@ -794,6 +804,7 @@ fn kill_child_graceful(pid: u32) {
 fn run_with_namespace(
     mut cmd: std::process::Command,
     seccomp_enabled: bool,
+    landlock_enabled: bool,
     workspace: std::path::PathBuf,
     ns: NetnsSetup,
     proxy_std: std::net::TcpListener,
@@ -866,11 +877,13 @@ fn run_with_namespace(
             }
 
             // Landlock filesystem isolation.
-            let mut ll_cfg = LandlockConfig::new(&workspace);
-            ll_cfg.read_only_paths.extend(extra_ro_paths);
-            if let Err(e) = landlock_apply(&ll_cfg) {
-                eprintln!("insilo: landlock: {e}");
-                std::process::exit(1);
+            if landlock_enabled {
+                let mut ll_cfg = LandlockConfig::new(&workspace);
+                ll_cfg.read_only_paths.extend(extra_ro_paths);
+                if let Err(e) = landlock_apply(&ll_cfg) {
+                    eprintln!("insilo: landlock: {e}");
+                    std::process::exit(1);
+                }
             }
 
             // Seccomp syscall filter (applied last — most restrictive).
@@ -1133,19 +1146,19 @@ mod tests {
     #[test]
     fn startup_banner_default_config_does_not_panic() {
         let cfg = Config::default_config();
-        print_startup_banner(&cfg, 8080, 5353, None);
+        print_startup_banner(&cfg, 8080, 5353, None, true);
     }
 
     #[test]
     fn startup_banner_no_zone1_hosts() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None);
+        print_startup_banner(&cfg, 1234, 5678, None, true);
     }
 
     #[test]
     fn startup_banner_many_zone1_hosts() {
         let cfg = make_cfg(true, vec!["a.com", "b.com", "c.com", "d.com", "e.com"], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None);
+        print_startup_banner(&cfg, 1234, 5678, None, true);
     }
 
     #[test]
@@ -1165,7 +1178,7 @@ mod tests {
                 allowed_tools: vec!["read_file".into(), "bash".into()],
             },
         };
-        print_startup_banner(&cfg, 9999, 4444, None);
+        print_startup_banner(&cfg, 9999, 4444, None, true);
     }
 
     // ── validate_or_create_workspace ─────────────────────────────────────────
@@ -1286,7 +1299,7 @@ mod tests {
     #[test]
     fn startup_banner_with_timeout() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, Some(std::time::Duration::from_secs(1800)));
+        print_startup_banner(&cfg, 1234, 5678, Some(std::time::Duration::from_secs(1800)), true);
     }
 
     #[test]
@@ -1316,6 +1329,8 @@ mod tests {
             allow: vec![],
             zone2_allow: vec!["docs.python.org".into()],
             no_zone2: false,
+            no_seccomp: false,
+            no_landlock: false,
             gate: false,
             quiet: false,
             timeout: None,
@@ -1340,6 +1355,8 @@ mod tests {
             allow: vec!["api.anthropic.com".into()],
             zone2_allow: vec![],
             no_zone2: false,
+            no_seccomp: false,
+            no_landlock: false,
             gate: false,
             quiet: false,
             timeout: Some("30m".into()),
