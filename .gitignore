@@ -1,1 +1,6 @@
 /target/
+# Runtime log files written by insilo during sandbox sessions
+insilo-proxy.jsonl
+insilo-gate.jsonl
+# MCP server config written by insilo when gate is enabled
+.mcp.json
