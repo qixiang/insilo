@@ -67,6 +67,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "DURATION")]
     pub timeout: Option<String>,
 
+    /// Show the effective configuration after CLI overrides and exit
+    /// without running the command.  Useful for verifying config.
+    #[arg(long)]
+    pub dry_run: bool,
+
     /// Load secrets from a .env file (KEY=VALUE per line).  Blank lines and
     /// lines starting with '#' are ignored.  May be combined with --secret.
     /// Env-file values are overridden by --secret for the same key.
@@ -657,6 +662,28 @@ mod tests {
                 _ => panic!("expected Log"),
             },
             _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_run_dry_run_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--dry-run", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.dry_run);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_dry_run_default_is_false() {
+        let cli = Cli::parse_from(["insilo", "run", "--", "echo", "hi"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(!args.dry_run);
+            }
+            _ => panic!("expected Run"),
         }
     }
 

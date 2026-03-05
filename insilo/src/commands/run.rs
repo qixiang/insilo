@@ -291,6 +291,30 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         cfg.secrets.insert(key.to_string(), val.to_string());
     }
 
+    // ── Dry-run: print effective config and exit ───────────────────────────
+    if args.dry_run {
+        // Mask secret values for display.
+        let mut display_cfg = cfg.clone();
+        for val in display_cfg.secrets.values_mut() {
+            let len = val.len();
+            if len > 4 {
+                *val = format!("{}…({len} chars)", &val[..4]);
+            } else {
+                *val = format!("…({len} chars)");
+            }
+        }
+        eprintln!("# Effective configuration (--dry-run)");
+        eprintln!("# Command: {}", args.cmd.join(" "));
+        if let Some(ref t) = args.timeout {
+            eprintln!("# Timeout: {t} (from --timeout)");
+        } else if let Some(ref t) = display_cfg.sandbox.timeout {
+            eprintln!("# Timeout: {t} (from config)");
+        }
+        eprintln!();
+        print!("{}", display_cfg.to_toml());
+        return Ok(0);
+    }
+
     let (program, rest) = args
         .cmd
         .split_first()
@@ -1274,5 +1298,28 @@ mod tests {
     fn config_timeout_defaults_to_none() {
         let cfg = crate::config::Config::default_config();
         assert!(cfg.sandbox.timeout.is_none());
+    }
+
+    #[test]
+    fn dry_run_returns_zero() {
+        // Write a minimal config to a temp file.
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, "[sandbox]\nworkspace = \".\"\n").unwrap();
+        let args = RunArgs {
+            config: Some(cfg_path),
+            workspace: None,
+            allow: vec!["api.anthropic.com".into()],
+            no_zone2: false,
+            gate: false,
+            quiet: false,
+            timeout: Some("30m".into()),
+            dry_run: true,
+            env_file: None,
+            secret: vec!["KEY=secret_value_12345".into()],
+            cmd: vec!["echo".into(), "hello".into()],
+        };
+        let code = run(args);
+        assert_eq!(code, 0);
     }
 }
