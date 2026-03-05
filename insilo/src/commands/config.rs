@@ -217,7 +217,7 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     let allow_lower: Vec<String> =
         cfg.network.allow_hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
     let mut seen_rule_hosts: Vec<&str> = Vec::new();
-    for rule in &cfg.network.zone1_path_rules {
+    for (i, rule) in cfg.network.zone1_path_rules.iter().enumerate() {
         let rule_lower = rule.host.to_ascii_lowercase();
         if !allow_lower.iter().any(|h| h == &rule_lower) {
             issues.push(Issue {
@@ -239,6 +239,24 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         } else {
             seen_rule_hosts.push(&rule.host);
         }
+        // Empty paths list means "allow all paths" — same as having no rule at all.
+        if rule.paths.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "network.zone1_path_rules[{i}] ({:?}) has an empty paths list — all paths are allowed, which is the same as having no rule; remove the entry or add path prefixes",
+                    rule.host
+                ),
+            });
+        }
+    }
+
+    // Secrets defined but no Zone 1 hosts means secrets can never be injected.
+    if !cfg.secrets.is_empty() && cfg.network.allow_hosts.is_empty() {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: "secrets are defined but network.allow_hosts is empty — secrets are only injected into Zone 1 requests and will never be used".into(),
+        });
     }
 
     // ── security ──────────────────────────────────────────────────────────────
@@ -516,5 +534,47 @@ mod tests {
         cfg.gate.allowed_tools = vec!["read_file".into()];
         let issues = collect_issues(&cfg);
         assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("allowed_tools") && i.message.contains("gate.enabled is false")));
+    }
+
+    #[test]
+    fn zone1_path_rule_empty_paths_is_warning() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![
+            Zone1PathRule { host: "api.anthropic.com".into(), paths: vec![] },
+        ];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("empty paths list")));
+    }
+
+    #[test]
+    fn zone1_path_rule_nonempty_paths_is_ok() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![
+            Zone1PathRule { host: "api.anthropic.com".into(), paths: vec!["/v1/messages".into()] },
+        ];
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("empty paths list")));
+    }
+
+    #[test]
+    fn secrets_with_no_allow_hosts_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec![];
+        cfg.secrets.insert("ANTHROPIC_API_KEY".into(), "sk-ant-test".into());
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("secrets are defined") && i.message.contains("allow_hosts is empty")));
+    }
+
+    #[test]
+    fn secrets_with_allow_hosts_is_ok() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.secrets.insert("ANTHROPIC_API_KEY".into(), "sk-ant-test".into());
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("secrets are defined")));
     }
 }
