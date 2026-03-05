@@ -375,7 +375,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         "starting sandbox"
     );
 
-    print_startup_banner(&cfg, proxy_port, dns_port);
+    if !args.quiet {
+        print_startup_banner(&cfg, proxy_port, dns_port);
+    }
 
     // ── Build child Command ─────────────────────────────────────────────────
 

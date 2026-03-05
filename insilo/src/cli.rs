@@ -58,6 +58,10 @@ pub struct RunArgs {
     #[arg(long)]
     pub gate: bool,
 
+    /// Suppress the startup banner (useful for scripts and CI)
+    #[arg(long)]
+    pub quiet: bool,
+
     /// Inject a secret: KEY=VALUE.  The real value is never passed to the
     /// agent; the proxy substitutes it for Zone 1 requests only.  May be
     /// repeated.  CLI secrets override same-named keys in the config file.
@@ -182,6 +186,10 @@ pub enum ProxySubcommand {
         /// Filter entries by HTTP method (GET, POST, …)
         #[arg(short, long, value_name = "METHOD")]
         method: Option<String>,
+
+        /// Filter entries by HTTP status code (exact match, e.g. 200, 404, 5xx via prefix)
+        #[arg(long, value_name = "STATUS")]
+        status: Option<String>,
 
         /// Show only entries from the last DURATION (e.g. 5m, 1h, 90s)
         #[arg(long, value_name = "DURATION")]
@@ -464,7 +472,7 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "log"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, since, follow } => {
+                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, since, follow } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(zone.is_none());
@@ -472,6 +480,7 @@ mod tests {
                     assert!(host.is_none());
                     assert!(path.is_none());
                     assert!(method.is_none());
+                    assert!(status.is_none());
                     assert!(since.is_none());
                     assert!(!follow);
                 }
@@ -556,6 +565,31 @@ mod tests {
                 assert_eq!(a.config.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
             }
             _ => panic!("expected Doctor"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_status_filter() {
+        let cli = Cli::parse_from(["insilo", "proxy", "log", "--status", "4xx"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { status, .. } => {
+                    assert_eq!(status.as_deref(), Some("4xx"));
+                }
+                other => panic!("expected Log, got {other:?}"),
+            },
+            _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_run_quiet_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--quiet", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.quiet);
+            }
+            _ => panic!("expected Run"),
         }
     }
 }
