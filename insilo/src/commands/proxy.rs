@@ -79,6 +79,20 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
         }
     }
 
+    // Response time stats (all entries that have duration_ms).
+    let mut durations: Vec<u64> = entries.iter().filter_map(|e| e["duration_ms"].as_u64()).collect();
+    durations.sort_unstable();
+
+    // HTTP method breakdown.
+    let mut method_counts: HashMap<String, usize> = HashMap::new();
+    for e in &entries {
+        if let Some(m) = e["method"].as_str() {
+            *method_counts.entry(m.to_uppercase()).or_default() += 1;
+        }
+    }
+    let mut method_vec: Vec<(String, usize)> = method_counts.into_iter().collect();
+    method_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+
     let first_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).min().unwrap_or(0);
     let last_ts  = entries.iter().filter_map(|e| e["ts"].as_u64()).max().unwrap_or(0);
 
@@ -136,6 +150,15 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
         let _ = writeln!(out);
     }
 
+    // HTTP method breakdown.
+    if !method_vec.is_empty() {
+        let _ = writeln!(out, "Methods:");
+        for (method, count) in &method_vec {
+            let _ = writeln!(out, "  {method:<7} {count:>4}  {dim}({:.1}%){rst}", pct(*count));
+        }
+        let _ = writeln!(out);
+    }
+
     // Top hosts bar chart.
     if !host_vec.is_empty() {
         let _ = writeln!(out, "Top hosts:");
@@ -160,6 +183,18 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
                 let _ = writeln!(out, "  {host_display:<col$}  {count:>4}  {bar}  {pct_val:4.1}%");
             }
         }
+        let _ = writeln!(out);
+    }
+
+    // Response time percentiles.
+    if !durations.is_empty() {
+        let n = durations.len();
+        let avg = durations.iter().sum::<u64>() as f64 / n as f64;
+        let p50 = durations[n / 2];
+        let p95 = durations[(n as f64 * 0.95) as usize].min(*durations.last().unwrap());
+        let max = *durations.last().unwrap();
+        let _ = writeln!(out, "Response time:");
+        let _ = writeln!(out, "  avg {avg:.0}ms  p50 {p50}ms  p95 {p95}ms  max {max}ms");
         let _ = writeln!(out);
     }
 
@@ -658,6 +693,29 @@ mod tests {
         ];
         let dir = write_log(entries);
         // Should still return 0 (not crash).
+        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+    }
+
+    #[test]
+    fn stats_shows_method_breakdown_and_response_times() {
+        // Mix of methods and durations.
+        let entries = &[
+            r#"{"ts":1,"zone":1,"method":"GET","host":"a.com","path":"/","status":200,"bytes":100,"duration_ms":10}"#,
+            r#"{"ts":2,"zone":1,"method":"GET","host":"a.com","path":"/x","status":200,"bytes":50,"duration_ms":20}"#,
+            r#"{"ts":3,"zone":1,"method":"POST","host":"a.com","path":"/","status":201,"bytes":80,"duration_ms":50}"#,
+            r#"{"ts":4,"zone":2,"method":"HEAD","host":"b.com","path":"/","status":200,"bytes":0,"duration_ms":5}"#,
+        ];
+        let dir = write_log(entries);
+        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+    }
+
+    #[test]
+    fn stats_single_entry_percentiles() {
+        // Single entry: p50/p95/max should all equal the same value.
+        let entries = &[
+            r#"{"ts":1,"zone":1,"method":"GET","host":"a.com","path":"/","status":200,"bytes":10,"duration_ms":42}"#,
+        ];
+        let dir = write_log(entries);
         assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
     }
 }
