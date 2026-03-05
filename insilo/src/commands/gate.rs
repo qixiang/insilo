@@ -223,6 +223,8 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
         entries.iter().filter(|e| e["rate_limited"].as_bool() == Some(true)).count();
     let tui_exited =
         entries.iter().filter(|e| e["tui_exited"].as_bool() == Some(true)).count();
+    let not_allowed =
+        entries.iter().filter(|e| e["not_allowed"].as_bool() == Some(true)).count();
 
     // Count by action.
     let mut action_counts: HashMap<&str, usize> = HashMap::new();
@@ -258,6 +260,7 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
         (auto_denied, "auto-denied"),
         (rate_limited, "rate-limited"),
         (tui_exited, "tui-exited"),
+        (not_allowed, "not-allowed"),
     ]
     .iter()
     .filter(|(n, _)| *n > 0)
@@ -347,11 +350,13 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
     };
 
     // Auto-approved → "AUTO" (cyan); auto-denied → "AUTODENY" (yellow);
-    // rate-limited → "RATELIM" (magenta); tui-exited → "TUIEXIT" (dim red); others as-is.
+    // rate-limited → "RATELIM" (magenta); tui-exited → "TUIEXIT" (dim red);
+    // not-allowed → "NOALLOW" (bold red); others as-is.
     let is_auto = val["auto"].as_bool() == Some(true);
     let is_auto_deny = val["auto_deny"].as_bool() == Some(true);
     let is_rate_limited = val["rate_limited"].as_bool() == Some(true);
     let is_tui_exited = val["tui_exited"].as_bool() == Some(true);
+    let is_not_allowed = val["not_allowed"].as_bool() == Some(true);
     let decision_label = if is_auto {
         "AUTO"
     } else if is_auto_deny {
@@ -360,6 +365,8 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
         "RATELIM"
     } else if is_tui_exited {
         "TUIEXIT"
+    } else if is_not_allowed {
+        "NOALLOW"
     } else {
         &decision.to_uppercase()
     };
@@ -379,6 +386,8 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
             format!("\x1b[35m{decision_padded}\x1b[0m") // magenta for rate-limited
         } else if is_tui_exited {
             format!("\x1b[2;31m{decision_padded}\x1b[0m") // dim red for tui-exited
+        } else if is_not_allowed {
+            format!("\x1b[1;31m{decision_padded}\x1b[0m") // bold red for not-allowed
         } else {
             format!("\x1b[31m{decision_padded}\x1b[0m")
         };

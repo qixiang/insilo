@@ -175,6 +175,15 @@ pub struct GateSection {
     /// so a request that matches both an approve and a deny rule is approved.
     #[serde(default)]
     pub auto_deny: Vec<GateAutoApproveRule>,
+    /// Explicit allowlist of MCP tool names the agent is permitted to use.
+    ///
+    /// When non-empty, any tool call whose action is **not** in this list is
+    /// immediately denied with `"not_allowed": true` in the audit log —
+    /// bypassing the TUI, auto-approve/deny rules, and rate limiting.
+    /// When empty (the default) all tools are allowed through to the normal
+    /// gate flow.
+    #[serde(default)]
+    pub allowed_tools: Vec<String>,
 }
 
 impl Default for GateSection {
@@ -185,6 +194,7 @@ impl Default for GateSection {
             auto_approve: Vec::new(),
             max_calls_per_minute: None,
             auto_deny: Vec::new(),
+            allowed_tools: Vec::new(),
         }
     }
 }

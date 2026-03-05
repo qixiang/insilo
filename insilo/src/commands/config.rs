@@ -167,6 +167,16 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Empty strings in allowed_tools would never match any real MCP tool name.
+    for (i, tool) in cfg.gate.allowed_tools.iter().enumerate() {
+        if tool.trim().is_empty() {
+            issues.push(Issue {
+                severity: Severity::Error,
+                message: format!("gate.allowed_tools[{i}] is empty — it would never match a tool"),
+            });
+        }
+    }
+
     // ── network ───────────────────────────────────────────────────────────────
 
     let mut seen_hosts: Vec<&str> = Vec::new();
@@ -285,6 +295,7 @@ mod tests {
                 auto_approve: vec![],
                 max_calls_per_minute: None,
                 auto_deny: vec![],
+                allowed_tools: vec![],
             },
         }
     }
@@ -470,5 +481,21 @@ mod tests {
         cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("ls /tmp".into()) }];
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("pattern")));
+    }
+
+    #[test]
+    fn allowed_tools_empty_string_is_error() {
+        let mut cfg = base_cfg();
+        cfg.gate.allowed_tools = vec!["read_file".into(), "".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("allowed_tools[1]") && i.message.contains("empty")));
+    }
+
+    #[test]
+    fn allowed_tools_valid_list_is_ok() {
+        let mut cfg = base_cfg();
+        cfg.gate.allowed_tools = vec!["read_file".into(), "bash".into(), "write_file".into()];
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("allowed_tools")));
     }
 }

@@ -179,12 +179,23 @@ enum GateDecision {
     /// TUI exited while the request was pending (or before it was queued).
     /// The request is denied so the agent receives a clean response.
     TuiExited,
+    /// Tool is not in the `allowed_tools` list — hard denied before queuing.
+    NotAllowed,
 }
 
 impl GateDecision {
     fn is_approved(self) -> bool {
         matches!(self, GateDecision::Human(true) | GateDecision::Auto)
     }
+}
+
+/// Read the tool allowlist from `INSILO_GATE_ALLOWED_TOOLS` env var (JSON array of strings).
+/// An empty vec means "all tools allowed".
+fn read_allowed_tools() -> Vec<String> {
+    std::env::var("INSILO_GATE_ALLOWED_TOOLS")
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 // ── Queue-based approver (production) ────────────────────────────────────────
@@ -203,6 +214,7 @@ fn make_queue_approver(
     auto_rules: Vec<AutoApproveRule>,
     rate_limit: Option<u32>,
     auto_deny_rules: Vec<AutoApproveRule>,
+    allowed_tools: Vec<String>,
 ) -> impl Fn(&str, &str) -> Result<bool> {
     let counter = Arc::new(AtomicU64::new(0));
     // Sliding window of call timestamps for rate limiting.
@@ -210,6 +222,12 @@ fn make_queue_approver(
         Arc::new(Mutex::new(std::collections::VecDeque::new()));
 
     move |action: &str, details: &str| -> Result<bool> {
+        // ── Tool allowlist check (highest priority — before auto rules) ────
+        if !allowed_tools.is_empty() && !allowed_tools.iter().any(|t| t == action) {
+            append_log_entry(&log, action, details, GateDecision::NotAllowed, Instant::now());
+            return Ok(false);
+        }
+
         // ── Auto-approve fast path (does not count against rate limit) ─────
         for rule in &auto_rules {
             if rule.matches(action, details) {
@@ -354,6 +372,7 @@ fn append_log_entry(
         GateDecision::AutoDeny => { entry["auto_deny"] = serde_json::Value::Bool(true); }
         GateDecision::RateLimited => { entry["rate_limited"] = serde_json::Value::Bool(true); }
         GateDecision::TuiExited => { entry["tui_exited"] = serde_json::Value::Bool(true); }
+        GateDecision::NotAllowed => { entry["not_allowed"] = serde_json::Value::Bool(true); }
         GateDecision::Human(_) => {}
     }
     let line = serde_json::to_string(&entry).unwrap_or_default();
@@ -490,6 +509,7 @@ fn main() -> Result<()> {
     let auto_rules = read_auto_rules();
     let rate_limit = read_rate_limit();
     let auto_deny_rules = read_auto_deny_rules();
+    let allowed_tools = read_allowed_tools();
 
     // Spawn the ratatui TUI on a background thread.
     // It draws on /dev/tty (independent of the MCP stdin/stdout pipes).
@@ -512,6 +532,7 @@ fn main() -> Result<()> {
         auto_rules,
         rate_limit,
         auto_deny_rules,
+        allowed_tools,
     );
     let mcp_result = run(io::stdin().lock(), &mut io::stdout().lock(), approver);
 
@@ -732,6 +753,7 @@ mod tests {
             vec![],
             None,
             vec![],
+            vec![],
         );
         let result = approver("bash", "rm -rf /").unwrap();
         assert!(!result, "should be denied by timeout");
@@ -744,7 +766,7 @@ mod tests {
     fn make_approver_with_rules(rules: Vec<AutoApproveRule>) -> impl Fn(&str, &str) -> Result<bool> {
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         let running = Arc::new(AtomicBool::new(true));
-        make_queue_approver(Arc::clone(&queue), running, None, None, rules, None, vec![])
+        make_queue_approver(Arc::clone(&queue), running, None, None, rules, None, vec![], vec![])
     }
 
     #[test]
@@ -830,6 +852,7 @@ mod tests {
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
             None,
             vec![],
+            vec![],
         );
         // Auto-approve bypasses the running check entirely.
         assert!(approver("read_file", "/workspace/file.rs").unwrap());
@@ -854,6 +877,7 @@ mod tests {
             None,
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
             None,
+            vec![],
             vec![],
         );
 
@@ -899,6 +923,7 @@ mod tests {
             vec![],
             Some(1), // 1 call per minute
             vec![],
+            vec![],
         );
         // First call: under rate limit → reaches queue path → running=false → Ok(false).
         let r1 = approver("bash", "ls /tmp").unwrap();
@@ -922,6 +947,7 @@ mod tests {
             None,
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
             Some(1), // tight limit
+            vec![],
             vec![],
         );
         // 3 auto-approved calls; none count against the rate limit.
@@ -961,7 +987,7 @@ mod tests {
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         // running=false: non-matching falls to TUI-exited denial (Ok(false))
         let running = Arc::new(AtomicBool::new(false));
-        make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, deny_rules)
+        make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, deny_rules, vec![])
     }
 
     #[test]
@@ -999,6 +1025,7 @@ mod tests {
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
             None,
             vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            vec![],
         );
         // Auto-approve is checked first, so this must be approved not denied.
         assert!(approver("read_file", "/workspace/main.rs").unwrap());
@@ -1057,7 +1084,7 @@ mod tests {
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         let running = Arc::new(AtomicBool::new(false));
         let approver =
-            make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, vec![]);
+            make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, vec![], vec![]);
         let result = approver("bash", "ls /tmp");
         assert!(result.is_ok(), "should return Ok, not Err");
         assert!(!result.unwrap(), "should be denied");
@@ -1077,9 +1104,96 @@ mod tests {
             vec![],
             None,
             vec![AutoApproveRule { action: "file_delete".into(), pattern: None }],
+            vec![],
         );
         let result = approver("file_delete", "/etc/shadow").unwrap();
         assert!(!result, "auto-deny must return false");
         assert!(queue.lock().unwrap().is_empty(), "queue must remain empty");
+    }
+
+    // ── allowed_tools tests ───────────────────────────────────────────────────
+
+    #[test]
+    fn allowed_tools_empty_list_permits_all() {
+        // Empty allowed_tools → all tools pass through.
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(false)); // TUI not running → Ok(false) via queue path
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![],
+            None,
+            vec![],
+            vec![], // empty: no restriction
+        );
+        // Reaches queue path (not blocked by allowlist) → TUI exited → Ok(false).
+        let result = approver("any_tool", "details").unwrap();
+        assert!(!result, "should reach queue path, not be blocked by allowlist");
+    }
+
+    #[test]
+    fn allowed_tools_blocks_unlisted_tool() {
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(true));
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![],
+            None,
+            vec![],
+            vec!["read_file".into(), "bash".into()],
+        );
+        // "write_file" is not in the allowlist → immediately denied, queue untouched.
+        let result = approver("write_file", "/etc/passwd").unwrap();
+        assert!(!result, "unlisted tool must be denied");
+        assert!(queue.lock().unwrap().is_empty(), "queue must not be touched for not-allowed");
+    }
+
+    #[test]
+    fn allowed_tools_permits_listed_tool() {
+        // Listed tool passes the allowlist check; running=false → TUI-exited denial.
+        let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
+        let running = Arc::new(AtomicBool::new(false));
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![],
+            None,
+            vec![],
+            vec!["read_file".into()],
+        );
+        // Passes allowlist, reaches queue path → TUI exited → Ok(false).
+        let result = approver("read_file", "/workspace/main.rs").unwrap();
+        assert!(!result, "listed tool reaches queue path; TUI exited → false");
+    }
+
+    #[test]
+    fn allowed_tools_not_allowed_writes_log_entry() {
+        let log_file = tempfile::NamedTempFile::new().unwrap();
+        let log_path = log_file.path().to_path_buf();
+        let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
+
+        append_log_entry(
+            &log,
+            "write_file",
+            "/etc/passwd",
+            GateDecision::NotAllowed,
+            Instant::now(),
+        );
+
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        let entry: Value = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(entry["action"], "write_file");
+        assert_eq!(entry["decision"], "denied");
+        assert_eq!(entry["not_allowed"], true);
+        assert!(entry["auto"].is_null());
+        assert!(entry["rate_limited"].is_null());
+        assert!(entry["auto_deny"].is_null());
     }
 }

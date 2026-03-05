@@ -46,6 +46,11 @@ enabled = false
 # [[gate.auto_deny]]
 # action = "bash"
 # pattern = "rm -rf"            # deny bash calls containing "rm -rf"
+# Explicit allowlist of MCP tool names the agent may use.  When non-empty,
+# any tool not on this list is immediately denied (logged as "not_allowed").
+# Takes priority over auto-approve/deny and rate limiting.  Omit or leave
+# empty to allow all tools through the normal gate flow.
+# allowed_tools = ["read_file", "bash", "write_file", "list_files"]
 
 [security]
 seccomp = true

@@ -66,6 +66,7 @@ impl McpJsonGuard {
         auto_rules: &[crate::config::GateAutoApproveRule],
         max_calls_per_minute: Option<u32>,
         auto_deny_rules: &[crate::config::GateAutoApproveRule],
+        allowed_tools: &[String],
     ) -> anyhow::Result<Self> {
         let workspace_canon =
             workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
@@ -93,6 +94,7 @@ impl McpJsonGuard {
         // INSILO_GATE_AUTO_RULES      — JSON array of {action, pattern?} auto-approve rules.
         // INSILO_GATE_RATE_LIMIT      — max non-auto calls per minute.
         // INSILO_GATE_AUTO_DENY_RULES — JSON array of {action, pattern?} auto-deny rules.
+        // INSILO_GATE_ALLOWED_TOOLS   — JSON array of allowed tool names (empty = all allowed).
         let mut env = serde_json::Map::new();
         env.insert(
             "INSILO_GATE_LOG".into(),
@@ -120,6 +122,12 @@ impl McpJsonGuard {
             env.insert(
                 "INSILO_GATE_AUTO_DENY_RULES".into(),
                 serde_json::Value::String(serde_json::to_string(auto_deny_rules)?),
+            );
+        }
+        if !allowed_tools.is_empty() {
+            env.insert(
+                "INSILO_GATE_ALLOWED_TOOLS".into(),
+                serde_json::Value::String(serde_json::to_string(allowed_tools)?),
             );
         }
 
@@ -327,6 +335,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             &cfg.gate.auto_approve,
             cfg.gate.max_calls_per_minute,
             &cfg.gate.auto_deny,
+            &cfg.gate.allowed_tools,
         )?);
         info!(binary = %gate_bin.display(), "gate: enabled");
     } else {
@@ -997,6 +1006,7 @@ mod tests {
                 auto_approve: vec![GateAutoApproveRule { action: "read_file".into(), pattern: None }],
                 auto_deny: vec![GateAutoApproveRule { action: "file_delete".into(), pattern: None }],
                 max_calls_per_minute: Some(60),
+                allowed_tools: vec!["read_file".into(), "bash".into()],
             },
         };
         print_startup_banner(&cfg, 9999, 4444);
