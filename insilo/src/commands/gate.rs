@@ -16,7 +16,10 @@ pub fn gate(args: GateArgs) -> i32 {
             let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
             cmd_log(workspace, last, follow, decision, action, since_threshold, json, count)
         }
-        GateSubcommand::Stats { workspace } => cmd_stats(workspace),
+        GateSubcommand::Stats { workspace, since } => {
+            let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
+            cmd_stats(workspace, since_threshold)
+        }
     }
 }
 
@@ -207,7 +210,7 @@ pub(super) fn parse_since(s: &str) -> Option<u64> {
 /// Convert a `--since` duration string to an absolute Unix timestamp threshold.
 ///
 /// Returns `None` if the string is unparseable (a warning is printed to stderr).
-fn parse_since_threshold(s: &str) -> Option<u64> {
+pub(super) fn parse_since_threshold(s: &str) -> Option<u64> {
     let ago_secs = parse_since(s).or_else(|| {
         eprintln!("insilo: invalid --since value {:?} — expected e.g. 5m, 1h, 90s", s);
         None
@@ -221,7 +224,7 @@ fn parse_since_threshold(s: &str) -> Option<u64> {
 
 // ── gate stats ────────────────────────────────────────────────────────────────
 
-fn cmd_stats(workspace: PathBuf) -> i32 {
+fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
@@ -237,6 +240,9 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
         .lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|e: &serde_json::Value| {
+            since_threshold.map_or(true, |t| e["ts"].as_u64().unwrap_or(0) >= t)
+        })
         .collect();
 
     if entries.is_empty() {
@@ -745,7 +751,7 @@ mod tests {
     #[test]
     fn gate_stats_missing_file_returns_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
-        let result = cmd_stats(tmp.path().to_path_buf());
+        let result = cmd_stats(tmp.path().to_path_buf(), None);
         assert_ne!(result, 0);
     }
 
@@ -762,7 +768,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_stats(tmp.path().to_path_buf());
+        let result = cmd_stats(tmp.path().to_path_buf(), None);
         assert_eq!(result, 0);
     }
 
@@ -868,7 +874,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(cmd_stats(tmp.path().to_path_buf()), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None), 0);
     }
 
     #[test]
@@ -884,7 +890,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(cmd_stats(tmp.path().to_path_buf()), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None), 0);
     }
 
     #[test]
@@ -918,6 +924,22 @@ mod tests {
         // Count only denied entries
         let result = cmd_log(tmp.path().to_path_buf(), None, false, Some("denied".to_string()), None, None, false, true);
         assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn gate_stats_since_filters_old_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("insilo-gate.jsonl");
+        // One old entry (ts=1000) and one recent entry (ts=far future).
+        std::fs::write(
+            &log_path,
+            concat!(
+                r#"{"ts":1000,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#, "\n",
+                r#"{"ts":9999999999,"action":"bash","details":"echo","decision":"denied","wait_ms":200}"#, "\n",
+            ),
+        ).unwrap();
+        // With a threshold that excludes the old entry, stats should still succeed.
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), Some(5000)), 0);
     }
 
     #[test]

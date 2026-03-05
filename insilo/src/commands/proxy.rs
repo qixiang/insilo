@@ -16,13 +16,16 @@ pub fn proxy(args: ProxyArgs) -> i32 {
             let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
             cmd_log(workspace, last, zone, blocked, host.as_deref(), path.as_deref(), method.as_deref(), status.as_deref(), since_threshold, follow, json, count)
         }
-        ProxySubcommand::Stats { workspace } => cmd_stats(workspace),
+        ProxySubcommand::Stats { workspace, since } => {
+            let since_threshold = since.as_deref().and_then(|s| crate::commands::gate::parse_since_threshold(s));
+            cmd_stats(workspace, since_threshold)
+        }
     }
 }
 
 // ── proxy stats ───────────────────────────────────────────────────────────────
 
-fn cmd_stats(workspace: PathBuf) -> i32 {
+fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
@@ -44,12 +47,15 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let entries: Vec<serde_json::Value> = content
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|e| {
+            since_threshold.map_or(true, |t| e["ts"].as_u64().unwrap_or(0) >= t)
+        })
         .collect();
 
     if entries.is_empty() {
         println!("Proxy log: {}", log_path.display());
-        println!("\nNo entries.");
+        println!("\nNo matching entries.");
         return 0;
     }
 
@@ -597,19 +603,19 @@ mod tests {
     #[test]
     fn stats_missing_file_returns_nonzero() {
         let dir = tempfile::tempdir().unwrap();
-        assert_ne!(cmd_stats(dir.path().to_path_buf()), 0);
+        assert_ne!(cmd_stats(dir.path().to_path_buf(), None), 0);
     }
 
     #[test]
     fn stats_returns_zero_on_valid_log() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
     }
 
     #[test]
     fn stats_returns_zero_on_empty_log() {
         let dir = write_log(&[]);
-        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
     }
 
     #[test]
@@ -700,7 +706,7 @@ mod tests {
             r#"{"ts":5,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}"#,
         ];
         let dir = write_log(entries);
-        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
     }
 
     #[test]
@@ -712,7 +718,7 @@ mod tests {
         ];
         let dir = write_log(entries);
         // Should still return 0 (not crash).
-        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
     }
 
     #[test]
@@ -725,7 +731,7 @@ mod tests {
             r#"{"ts":4,"zone":2,"method":"HEAD","host":"b.com","path":"/","status":200,"bytes":0,"duration_ms":5}"#,
         ];
         let dir = write_log(entries);
-        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
     }
 
     #[test]
@@ -748,6 +754,27 @@ mod tests {
             r#"{"ts":1,"zone":1,"method":"GET","host":"a.com","path":"/","status":200,"bytes":10,"duration_ms":42}"#,
         ];
         let dir = write_log(entries);
-        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
+    }
+
+    #[test]
+    fn stats_since_filters_old_entries() {
+        let entries = &[
+            r#"{"ts":1000,"zone":1,"method":"GET","host":"old.com","path":"/","status":200,"bytes":10,"duration_ms":5}"#,
+            r#"{"ts":9999999999,"zone":2,"method":"GET","host":"new.com","path":"/","status":200,"bytes":20,"duration_ms":10}"#,
+        ];
+        let dir = write_log(entries);
+        // With a threshold that excludes the old entry.
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(5000)), 0);
+    }
+
+    #[test]
+    fn stats_since_all_filtered_shows_no_entries() {
+        let entries = &[
+            r#"{"ts":1000,"zone":1,"method":"GET","host":"old.com","path":"/","status":200,"bytes":10,"duration_ms":5}"#,
+        ];
+        let dir = write_log(entries);
+        // Threshold far in the future → all entries filtered out.
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(9999999999)), 0);
     }
 }
