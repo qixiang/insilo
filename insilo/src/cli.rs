@@ -25,6 +25,12 @@ pub enum Command {
     Proxy(ProxyArgs),
     /// Check system requirements (kernel, capabilities, required binaries)
     Doctor(DoctorArgs),
+    /// Generate shell completions and print to stdout
+    Completions {
+        /// Shell to generate completions for
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -813,6 +819,28 @@ mod tests {
                 assert!(args.timeout.is_none());
             }
             _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_completions_bash() {
+        let cli = Cli::parse_from(["insilo", "completions", "bash"]);
+        match cli.command {
+            Command::Completions { shell } => {
+                assert_eq!(shell, clap_complete::Shell::Bash);
+            }
+            _ => panic!("expected Completions"),
+        }
+    }
+
+    #[test]
+    fn parse_completions_zsh() {
+        let cli = Cli::parse_from(["insilo", "completions", "zsh"]);
+        match cli.command {
+            Command::Completions { shell } => {
+                assert_eq!(shell, clap_complete::Shell::Zsh);
+            }
+            _ => panic!("expected Completions"),
         }
     }
 }

@@ -25,6 +25,15 @@ fn main() {
         Command::Gate(args) => commands::gate::gate(args),
         Command::Proxy(args) => commands::proxy::proxy(args),
         Command::Doctor(args) => commands::doctor::doctor(args.config.as_ref()),
+        Command::Completions { shell } => {
+            clap_complete::generate(
+                shell,
+                &mut <Cli as clap::CommandFactory>::command(),
+                "insilo",
+                &mut std::io::stdout(),
+            );
+            0
+        }
     };
     std::process::exit(exit_code);
 }
