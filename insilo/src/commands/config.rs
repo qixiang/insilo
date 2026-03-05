@@ -167,6 +167,14 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Non-empty allowed_tools with gate disabled has no effect.
+    if !cfg.gate.allowed_tools.is_empty() && !cfg.gate.enabled {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: "gate.allowed_tools is set but gate.enabled is false — the allowlist has no effect without the gate".into(),
+        });
+    }
+
     // Empty strings in allowed_tools would never match any real MCP tool name.
     for (i, tool) in cfg.gate.allowed_tools.iter().enumerate() {
         if tool.trim().is_empty() {
@@ -492,10 +500,21 @@ mod tests {
     }
 
     #[test]
-    fn allowed_tools_valid_list_is_ok() {
+    fn allowed_tools_valid_list_with_gate_enabled_is_ok() {
         let mut cfg = base_cfg();
-        cfg.gate.allowed_tools = vec!["read_file".into(), "bash".into(), "write_file".into()];
+        cfg.gate.enabled = true;
+        cfg.gate.allowed_tools = vec!["read_file".into(), "bash".into()];
         let issues = collect_issues(&cfg);
+        // May warn about missing insilo-gate binary in CI; must not warn about allowed_tools.
         assert!(!issues.iter().any(|i| i.message.contains("allowed_tools")));
+    }
+
+    #[test]
+    fn allowed_tools_set_with_gate_disabled_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.enabled = false;
+        cfg.gate.allowed_tools = vec!["read_file".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("allowed_tools") && i.message.contains("gate.enabled is false")));
     }
 }

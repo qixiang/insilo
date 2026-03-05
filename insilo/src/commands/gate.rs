@@ -103,6 +103,14 @@ fn cmd_log(
 }
 
 /// Return true if `line` (a JSONL entry) passes all active filters.
+///
+/// The `decision` filter accepts:
+/// - `"approved"` / `"denied"` — match the `decision` JSON field directly
+/// - `"auto"` — auto-approved entries (`auto == true`)
+/// - `"auto_deny"` — auto-denied entries (`auto_deny == true`)
+/// - `"rate_limited"` — rate-limited denials (`rate_limited == true`)
+/// - `"tui_exited"` — TUI-exit denials (`tui_exited == true`)
+/// - `"not_allowed"` — allowlist denials (`not_allowed == true`)
 fn passes_filter(
     line: &str,
     decision: Option<&str>,
@@ -116,7 +124,15 @@ fn passes_filter(
         return false;
     };
     if let Some(d) = decision {
-        if val["decision"].as_str() != Some(d) {
+        let matches = match d {
+            "auto"         => val["auto"].as_bool() == Some(true),
+            "auto_deny"    => val["auto_deny"].as_bool() == Some(true),
+            "rate_limited" => val["rate_limited"].as_bool() == Some(true),
+            "tui_exited"   => val["tui_exited"].as_bool() == Some(true),
+            "not_allowed"  => val["not_allowed"].as_bool() == Some(true),
+            other          => val["decision"].as_str() == Some(other),
+        };
+        if !matches {
             return false;
         }
     }
@@ -693,5 +709,61 @@ mod tests {
         let line = r#"{"ts":1,"action":"bash","details":"ls","decision":"denied","wait_ms":0,"tui_exited":true}"#;
         assert!(passes_filter(line, Some("denied"), None, None));
         assert!(!passes_filter(line, Some("approved"), None, None));
+    }
+
+    #[test]
+    fn print_entry_not_allowed() {
+        let line = r#"{"ts":1772352000,"action":"write_file","details":"/etc/passwd","decision":"denied","wait_ms":0,"not_allowed":true}"#;
+        let mut buf: Vec<u8> = Vec::new();
+        print_entry(&mut buf, line, false);
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.contains("NOALLOW"), "expected NOALLOW label, got: {out}");
+        assert!(out.contains("write_file"));
+    }
+
+    // ── passes_filter decision alias tests ────────────────────────────────────
+
+    #[test]
+    fn passes_filter_decision_auto_alias() {
+        let auto_line = r#"{"ts":1,"action":"read_file","details":"/f","decision":"approved","wait_ms":0,"auto":true}"#;
+        let human_line = r#"{"ts":1,"action":"read_file","details":"/f","decision":"approved","wait_ms":0}"#;
+        assert!(passes_filter(auto_line, Some("auto"), None, None));
+        assert!(!passes_filter(human_line, Some("auto"), None, None));
+        // auto entries still appear under --decision approved.
+        assert!(passes_filter(auto_line, Some("approved"), None, None));
+    }
+
+    #[test]
+    fn passes_filter_decision_auto_deny_alias() {
+        let line = r#"{"ts":1,"action":"file_delete","details":"/x","decision":"denied","wait_ms":0,"auto_deny":true}"#;
+        assert!(passes_filter(line, Some("auto_deny"), None, None));
+        assert!(!passes_filter(line, Some("auto"), None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None));
+        assert!(passes_filter(line, Some("denied"), None, None));
+    }
+
+    #[test]
+    fn passes_filter_decision_rate_limited_alias() {
+        let line = r#"{"ts":1,"action":"bash","details":"x","decision":"denied","wait_ms":0,"rate_limited":true}"#;
+        assert!(passes_filter(line, Some("rate_limited"), None, None));
+        assert!(!passes_filter(line, Some("auto_deny"), None, None));
+        assert!(passes_filter(line, Some("denied"), None, None));
+    }
+
+    #[test]
+    fn passes_filter_decision_tui_exited_alias() {
+        let line = r#"{"ts":1,"action":"bash","details":"ls","decision":"denied","wait_ms":0,"tui_exited":true}"#;
+        assert!(passes_filter(line, Some("tui_exited"), None, None));
+        assert!(!passes_filter(line, Some("rate_limited"), None, None));
+        assert!(passes_filter(line, Some("denied"), None, None));
+    }
+
+    #[test]
+    fn passes_filter_decision_not_allowed_alias() {
+        let line = r#"{"ts":1,"action":"write_file","details":"/etc","decision":"denied","wait_ms":0,"not_allowed":true}"#;
+        assert!(passes_filter(line, Some("not_allowed"), None, None));
+        assert!(!passes_filter(line, Some("auto_deny"), None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None));
+        assert!(passes_filter(line, Some("denied"), None, None));
     }
 }
