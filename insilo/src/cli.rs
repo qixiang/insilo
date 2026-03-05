@@ -62,6 +62,12 @@ pub struct RunArgs {
     #[arg(long)]
     pub quiet: bool,
 
+    /// Load secrets from a .env file (KEY=VALUE per line).  Blank lines and
+    /// lines starting with '#' are ignored.  May be combined with --secret.
+    /// Env-file values are overridden by --secret for the same key.
+    #[arg(long, value_name = "FILE")]
+    pub env_file: Option<std::path::PathBuf>,
+
     /// Inject a secret: KEY=VALUE.  The real value is never passed to the
     /// agent; the proxy substitutes it for Zone 1 requests only.  May be
     /// repeated.  CLI secrets override same-named keys in the config file.
@@ -565,6 +571,17 @@ mod tests {
                 assert_eq!(a.config.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
             }
             _ => panic!("expected Doctor"),
+        }
+    }
+
+    #[test]
+    fn parse_run_with_env_file() {
+        let cli = Cli::parse_from(["insilo", "run", "--env-file", "/tmp/.env", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.env_file.unwrap().to_str().unwrap(), "/tmp/.env");
+            }
+            _ => panic!("expected Run"),
         }
     }
 

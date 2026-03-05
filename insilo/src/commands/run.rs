@@ -264,6 +264,26 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     if args.gate {
         cfg.gate.enabled = true;
     }
+    // Load --env-file before --secret so --secret can override individual keys.
+    if let Some(env_path) = &args.env_file {
+        let content = std::fs::read_to_string(env_path)
+            .map_err(|e| anyhow::anyhow!("cannot read --env-file {:?}: {e}", env_path))?;
+        for (lineno, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let (key, val) = trimmed.split_once('=').ok_or_else(|| {
+                anyhow::anyhow!(
+                    "--env-file {:?} line {}: {:?} is not KEY=VALUE",
+                    env_path,
+                    lineno + 1,
+                    trimmed
+                )
+            })?;
+            cfg.secrets.insert(key.trim().to_string(), val.to_string());
+        }
+    }
     for kv in &args.secret {
         let (key, val) = kv.split_once('=').ok_or_else(|| {
             anyhow::anyhow!("--secret {:?} must be KEY=VALUE", kv)
@@ -1086,5 +1106,52 @@ mod tests {
     fn secret_kv_no_equals_fails() {
         let kv = "NOEQUALS";
         assert!(kv.split_once('=').is_none(), "should fail without '='");
+    }
+
+    // ── --env-file parsing ───────────────────────────────────────────────────
+
+    fn parse_env_content(content: &str) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        let mut map = std::collections::HashMap::new();
+        for (lineno, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let (key, val) = trimmed.split_once('=').ok_or_else(|| {
+                anyhow::anyhow!("line {}: {:?} is not KEY=VALUE", lineno + 1, trimmed)
+            })?;
+            map.insert(key.trim().to_string(), val.to_string());
+        }
+        Ok(map)
+    }
+
+    #[test]
+    fn env_file_parses_key_value_pairs() {
+        let content = "ANTHROPIC_API_KEY=sk-ant-test\nOPENAI_API_KEY=sk-openai-test\n";
+        let map = parse_env_content(content).unwrap();
+        assert_eq!(map.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-test"));
+        assert_eq!(map.get("OPENAI_API_KEY").map(String::as_str), Some("sk-openai-test"));
+    }
+
+    #[test]
+    fn env_file_skips_blank_lines_and_comments() {
+        let content = "# This is a comment\n\nKEY=value\n# Another comment\nKEY2=value2\n";
+        let map = parse_env_content(content).unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get("KEY").map(String::as_str), Some("value"));
+        assert_eq!(map.get("KEY2").map(String::as_str), Some("value2"));
+    }
+
+    #[test]
+    fn env_file_value_may_contain_equals() {
+        let content = "TOKEN=abc=def==\n";
+        let map = parse_env_content(content).unwrap();
+        assert_eq!(map.get("TOKEN").map(String::as_str), Some("abc=def=="));
+    }
+
+    #[test]
+    fn env_file_line_without_equals_is_error() {
+        let content = "NOEQUALSSIGN\n";
+        assert!(parse_env_content(content).is_err());
     }
 }
