@@ -100,8 +100,8 @@ pub enum GateSubcommand {
         #[arg(short, long)]
         follow: bool,
 
-        /// Filter by decision: approved or denied
-        #[arg(short, long, value_name = "approved|denied")]
+        /// Filter by decision: approved, denied, auto, auto_deny, rate_limited, tui_exited, not_allowed
+        #[arg(short, long, value_name = "DECISION")]
         decision: Option<String>,
 
         /// Filter entries whose action contains this substring

@@ -573,6 +573,9 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16) {
         if let Some(r) = cfg.gate.max_calls_per_minute {
             extras.push(format!("rate {r}/min"));
         }
+        if !cfg.gate.allowed_tools.is_empty() {
+            extras.push(format!("{} allowed tools", cfg.gate.allowed_tools.len()));
+        }
         let extra_str = if extras.is_empty() {
             String::new()
         } else {
