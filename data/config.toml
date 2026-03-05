@@ -3,6 +3,10 @@ workspace = "."
 # Auto-terminate the sandbox after this duration (e.g. "30m", "2h", "90s").
 # The CLI --timeout flag overrides this.  Default: no timeout.
 # timeout = "2h"
+# Additional read-only directories (CLI --read-only appends to this list).
+# read_only_paths = ["/opt/docs", "/home/user/reference-repo"]
+# Additional read-write directories beyond the workspace (CLI --write appends).
+# rw_paths = ["/tmp/output", "/var/cache/myapp"]
 
 [network]
 zone2_enabled = true

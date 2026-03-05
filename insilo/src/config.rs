@@ -29,6 +29,14 @@ pub struct SandboxSection {
     /// overrides this value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
+    /// Additional directories the agent gets read-only access to.
+    /// CLI `--read-only` appends to this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_paths: Vec<PathBuf>,
+    /// Additional directories the agent gets read-write access to.
+    /// CLI `--write` appends to this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rw_paths: Vec<PathBuf>,
 }
 
 impl Default for SandboxSection {
@@ -36,6 +44,8 @@ impl Default for SandboxSection {
         Self {
             workspace: PathBuf::from("."),
             timeout: None,
+            read_only_paths: Vec::new(),
+            rw_paths: Vec::new(),
         }
     }
 }
@@ -328,6 +338,33 @@ mod tests {
         let s = cfg.to_toml();
         let cfg2: Config = toml::from_str(&s).unwrap();
         assert_eq!(cfg2.network.zone2_allow_domains, cfg.network.zone2_allow_domains);
+    }
+
+    #[test]
+    fn sandbox_read_only_paths_round_trips() {
+        let toml_str = "[sandbox]\nworkspace = \".\"\nread_only_paths = [\"/opt/docs\", \"/home/user/ref\"]\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.sandbox.read_only_paths, vec![PathBuf::from("/opt/docs"), PathBuf::from("/home/user/ref")]);
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.sandbox.read_only_paths, cfg.sandbox.read_only_paths);
+    }
+
+    #[test]
+    fn sandbox_rw_paths_round_trips() {
+        let toml_str = "[sandbox]\nworkspace = \".\"\nrw_paths = [\"/tmp/output\"]\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.sandbox.rw_paths, vec![PathBuf::from("/tmp/output")]);
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.sandbox.rw_paths, cfg.sandbox.rw_paths);
+    }
+
+    #[test]
+    fn sandbox_paths_default_to_empty() {
+        let cfg = Config::default_config();
+        assert!(cfg.sandbox.read_only_paths.is_empty());
+        assert!(cfg.sandbox.rw_paths.is_empty());
     }
 
     #[test]

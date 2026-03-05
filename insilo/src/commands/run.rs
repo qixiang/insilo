@@ -299,28 +299,32 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         cfg.secrets.insert(key.to_string(), val.to_string());
     }
 
-    // Validate --read-only paths early (before dry-run exit).
-    let read_only_resolved: Vec<PathBuf> = args
-        .read_only
+    // Merge config + CLI read-only paths and validate all exist.
+    let read_only_resolved: Vec<PathBuf> = cfg
+        .sandbox
+        .read_only_paths
         .iter()
+        .chain(args.read_only.iter())
         .map(|p| {
             let resolved = p.canonicalize().unwrap_or_else(|_| p.clone());
             if !resolved.exists() {
-                Err(anyhow::anyhow!("--read-only path {:?} does not exist", p))
+                Err(anyhow::anyhow!("read-only path {:?} does not exist", p))
             } else {
                 Ok(resolved)
             }
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
-    // Validate --write paths early (before dry-run exit).
-    let extra_rw_resolved: Vec<PathBuf> = args
-        .extra_rw
+    // Merge config + CLI read-write paths and validate all exist.
+    let extra_rw_resolved: Vec<PathBuf> = cfg
+        .sandbox
+        .rw_paths
         .iter()
+        .chain(args.extra_rw.iter())
         .map(|p| {
             let resolved = p.canonicalize().unwrap_or_else(|_| p.clone());
             if !resolved.exists() {
-                Err(anyhow::anyhow!("--write path {:?} does not exist", p))
+                Err(anyhow::anyhow!("read-write path {:?} does not exist", p))
             } else {
                 Ok(resolved)
             }
@@ -1170,7 +1174,7 @@ mod tests {
     fn make_cfg(zone2: bool, allow_hosts: Vec<&str>, namespace: bool, seccomp: bool, gate: bool) -> Config {
         use crate::config::{GateSection, NetworkSection, SandboxSection, SecuritySection};
         Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("."), timeout: None },
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("."), timeout: None, read_only_paths: vec![], rw_paths: vec![] },
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
@@ -1207,7 +1211,7 @@ mod tests {
     fn startup_banner_gate_with_all_options() {
         use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
         let cfg = Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), timeout: None },
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), timeout: None, read_only_paths: vec![], rw_paths: vec![] },
             network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: Default::default(),
             security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
