@@ -137,6 +137,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
     pub secret: Vec<String>,
 
+    /// Pass an environment variable to the child: KEY=VALUE.  Unlike --secret,
+    /// the value is passed directly (not through the proxy).  May be repeated.
+    #[arg(long = "env", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+    pub extra_env: Vec<String>,
+
     /// Command and arguments to run inside the sandbox
     #[arg(trailing_var_arg = true, required = true)]
     pub cmd: Vec<String>,
@@ -469,6 +474,22 @@ mod tests {
             Command::Run(args) => {
                 assert!(!args.no_seccomp);
                 assert!(args.no_landlock);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_env_flag() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--env", "EDITOR=nano",
+            "--env", "PAGER=less",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.extra_env, vec!["EDITOR=nano", "PAGER=less"]);
             }
             _ => panic!("expected Run"),
         }

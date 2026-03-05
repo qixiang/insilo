@@ -464,6 +464,15 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         cmd.env(name, placeholder);
     }
 
+    // --env KEY=VALUE: pass non-secret env vars directly to the child.
+    for kv in &args.extra_env {
+        if let Some((key, val)) = kv.split_once('=') {
+            cmd.env(key, val);
+        } else {
+            anyhow::bail!("--env value {:?} must be KEY=VALUE", kv);
+        }
+    }
+
     let workspace = cfg.sandbox.workspace.clone();
     let seccomp_enabled = cfg.security.seccomp;
 
@@ -1337,6 +1346,7 @@ mod tests {
             dry_run: true,
             env_file: None,
             secret: vec![],
+            extra_env: vec![],
             cmd: vec!["echo".into()],
         };
         let code = run(args);
@@ -1363,6 +1373,7 @@ mod tests {
             dry_run: true,
             env_file: None,
             secret: vec!["KEY=secret_value_12345".into()],
+            extra_env: vec![],
             cmd: vec!["echo".into(), "hello".into()],
         };
         let code = run(args);
