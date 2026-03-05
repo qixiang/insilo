@@ -101,6 +101,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "HOST", action = clap::ArgAction::Append)]
     pub allow: Vec<String>,
 
+    /// Block a host explicitly (always Zone 3, overrides allow_hosts).
+    /// May be repeated.  Appends to network.blocked_hosts from the config file.
+    #[arg(long, value_name = "HOST", action = clap::ArgAction::Append)]
+    pub deny: Vec<String>,
+
     /// Restrict Zone 2 to specific domains (exact or subdomain match).
     /// May be repeated.  Appends to network.zone2_allow_domains from the
     /// config file.  Unlisted public hosts are blocked.
@@ -1003,6 +1008,33 @@ mod tests {
                     std::path::PathBuf::from("/usr/share/docs"),
                     std::path::PathBuf::from("/opt/reference"),
                 ]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_deny_flag() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--deny", "evil.com",
+            "--deny", "sketchy.io",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.deny, vec!["evil.com", "sketchy.io"]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_deny_default_empty() {
+        let cli = Cli::parse_from(["insilo", "run", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.deny.is_empty());
             }
             _ => panic!("expected Run"),
         }

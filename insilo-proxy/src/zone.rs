@@ -36,11 +36,20 @@ pub struct ZoneClassifier {
     /// Any public host not on this list is treated as Zone 3 (blocked).
     /// Empty means unrestricted (any public host is Zone 2).
     zone2_allow_domains: Vec<String>,
+    /// Explicitly blocked hostnames.  Checked before Zone 1 and Zone 2 —
+    /// a host on this list is always classified as Zone 3.
+    blocked_hosts: Vec<String>,
 }
 
 impl ZoneClassifier {
     pub fn new(allow_hosts: Vec<String>, zone2_enabled: bool) -> Self {
-        Self { allow_hosts, zone1_path_rules: Vec::new(), zone2_enabled, zone2_allow_domains: Vec::new() }
+        Self { allow_hosts, zone1_path_rules: Vec::new(), zone2_enabled, zone2_allow_domains: Vec::new(), blocked_hosts: Vec::new() }
+    }
+
+    /// Set the list of explicitly blocked hostnames.
+    pub fn with_blocked_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.blocked_hosts = hosts;
+        self
     }
 
     /// Add Zone 1 path-level restrictions.
@@ -92,6 +101,11 @@ impl ZoneClassifier {
             return self.classify_ip(ip);
         }
 
+        // Check blocked_hosts (overrides Zone 1 and Zone 2).
+        if self.is_blocked_host(host) {
+            return Zone::Zone3;
+        }
+
         // Check Zone 1 allowlist (exact or suffix match).
         if self.is_zone1_host(host) {
             return Zone::Zone1;
@@ -108,6 +122,14 @@ impl ZoneClassifier {
         } else {
             Zone::Zone3
         }
+    }
+
+    fn is_blocked_host(&self, host: &str) -> bool {
+        let lower = host.to_ascii_lowercase();
+        self.blocked_hosts.iter().any(|h| {
+            let h = h.to_ascii_lowercase();
+            lower == h || lower.ends_with(&format!(".{h}"))
+        })
     }
 
     fn is_zone1_host(&self, host: &str) -> bool {
@@ -362,6 +384,48 @@ mod tests {
         let domains = vec!["pypi.org".to_string(), "github.com".to_string()];
         let c = ZoneClassifier::new(vec![], true).with_zone2_allow_domains(domains.clone());
         assert_eq!(c.zone2_allow_domains(), domains.as_slice());
+    }
+
+    // ── Blocked hosts tests ───────────────────────────────────────────────────
+
+    #[test]
+    fn blocked_host_is_zone3() {
+        let c = ZoneClassifier::new(vec!["api.anthropic.com".to_string()], true)
+            .with_blocked_hosts(vec!["evil.com".to_string()]);
+        assert_eq!(c.classify_host("evil.com"), Zone::Zone3);
+        assert_eq!(c.classify_host("sub.evil.com"), Zone::Zone3);
+    }
+
+    #[test]
+    fn blocked_host_overrides_zone1() {
+        // If a host is in both allow_hosts and blocked_hosts, blocked wins.
+        let c = ZoneClassifier::new(vec!["blocked.com".to_string()], true)
+            .with_blocked_hosts(vec!["blocked.com".to_string()]);
+        assert_eq!(c.classify_host("blocked.com"), Zone::Zone3);
+    }
+
+    #[test]
+    fn blocked_host_overrides_zone2() {
+        let c = ZoneClassifier::new(vec![], true)
+            .with_blocked_hosts(vec!["example.com".to_string()]);
+        assert_eq!(c.classify_host("example.com"), Zone::Zone3);
+        // Other hosts still reach Zone 2.
+        assert_eq!(c.classify_host("other.com"), Zone::Zone2);
+    }
+
+    #[test]
+    fn blocked_host_case_insensitive() {
+        let c = ZoneClassifier::new(vec![], true)
+            .with_blocked_hosts(vec!["Evil.COM".to_string()]);
+        assert_eq!(c.classify_host("evil.com"), Zone::Zone3);
+        assert_eq!(c.classify_host("EVIL.COM"), Zone::Zone3);
+    }
+
+    #[test]
+    fn empty_blocked_hosts_has_no_effect() {
+        let c = ZoneClassifier::new(vec![], true)
+            .with_blocked_hosts(vec![]);
+        assert_eq!(c.classify_host("example.com"), Zone::Zone2);
     }
 
     #[test]

@@ -263,6 +263,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             cfg.network.zone2_allow_domains.push(domain.clone());
         }
     }
+    for host in &args.deny {
+        if !cfg.network.blocked_hosts.contains(host) {
+            cfg.network.blocked_hosts.push(host.clone());
+        }
+    }
     if args.no_zone2 {
         cfg.network.zone2_enabled = false;
     }
@@ -387,7 +392,8 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         cfg.network.zone2_enabled,
     )
     .with_zone2_allow_domains(cfg.network.zone2_allow_domains.clone())
-    .with_zone1_path_rules(zone1_path_rules);
+    .with_zone1_path_rules(zone1_path_rules)
+    .with_blocked_hosts(cfg.network.blocked_hosts.clone());
 
     let namespace_enabled = cfg.security.network_namespace;
 
@@ -1188,6 +1194,7 @@ mod tests {
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
+                blocked_hosts: vec![],
                 zone1_path_rules: vec![],
                 zone2_allow_domains: vec![],
                 zone2_max_requests: None,
@@ -1222,7 +1229,7 @@ mod tests {
         use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
         let cfg = Config {
             sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), timeout: None, read_only_paths: vec![], rw_paths: vec![] },
-            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
+            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], blocked_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: Default::default(),
             security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
             gate: GateSection {
@@ -1381,6 +1388,7 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec![],
+            deny: vec![],
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
@@ -1409,6 +1417,7 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec![],
+            deny: vec![],
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
@@ -1437,6 +1446,7 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec![],
+            deny: vec![],
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
@@ -1467,6 +1477,7 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec![],
+            deny: vec![],
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
@@ -1501,6 +1512,7 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec!["docs.python.org".into()],
+            deny: vec![],
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
@@ -1530,6 +1542,7 @@ mod tests {
             workspace: None,
             allow: vec!["api.anthropic.com".into()],
             zone2_allow: vec![],
+            deny: vec![],
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,

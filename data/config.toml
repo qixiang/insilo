@@ -11,6 +11,8 @@ workspace = "."
 [network]
 zone2_enabled = true
 allow_hosts = []
+# Explicitly blocked hostnames — always Zone 3, even if listed in allow_hosts.
+# blocked_hosts = ["evil.example.com"]
 # Optional path-level restrictions for Zone 1 hosts.  When paths is non-empty,
 # only requests whose path begins with one of the listed prefixes are forwarded.
 # Hosts with no entry here allow all paths.

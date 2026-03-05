@@ -248,6 +248,20 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     // Zone 1 path rules: host must appear in allow_hosts (case-insensitive).
     let allow_lower: Vec<String> =
         cfg.network.allow_hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
+
+    // blocked_hosts that also appear in allow_hosts (blocked wins, probably unintentional).
+    for blocked in &cfg.network.blocked_hosts {
+        let b_lower = blocked.to_ascii_lowercase();
+        if allow_lower.iter().any(|h| *h == b_lower) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "{blocked:?} appears in both network.allow_hosts and network.blocked_hosts — it will be blocked (blocked_hosts takes priority)"
+                ),
+            });
+        }
+    }
+
     let mut seen_rule_hosts: Vec<&str> = Vec::new();
     for (i, rule) in cfg.network.zone1_path_rules.iter().enumerate() {
         let rule_lower = rule.host.to_ascii_lowercase();
@@ -340,7 +354,7 @@ mod tests {
     fn base_cfg() -> Config {
         Config {
             sandbox: SandboxSection { workspace: std::env::temp_dir(), timeout: None, read_only_paths: vec![], rw_paths: vec![] },
-            network: NetworkSection { zone2_enabled: true, allow_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
+            network: NetworkSection { zone2_enabled: true, allow_hosts: vec![], blocked_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: HashMap::new(),
             security: SecuritySection {
                 seccomp: true,
@@ -412,6 +426,24 @@ mod tests {
         cfg.sandbox.read_only_paths = vec![ro];
         cfg.sandbox.rw_paths = vec![rw];
         assert!(collect_issues(&cfg).is_empty());
+    }
+
+    #[test]
+    fn blocked_host_overlap_with_allow_hosts_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.blocked_hosts = vec!["api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("blocked_hosts")));
+    }
+
+    #[test]
+    fn blocked_hosts_no_overlap_is_ok() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.blocked_hosts = vec!["evil.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("blocked_hosts")));
     }
 
     #[test]

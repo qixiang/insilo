@@ -73,6 +73,10 @@ pub struct NetworkSection {
     pub zone2_enabled: bool,
     /// Zone 1 hostnames (full access + secret injection).
     pub allow_hosts: Vec<String>,
+    /// Explicitly blocked hostnames.  A host on this list is always classified
+    /// as Zone 3 (blocked), even if it appears in `allow_hosts`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_hosts: Vec<String>,
     /// Optional path-level restrictions for Zone 1 hosts.
     ///
     /// Each entry names a Zone 1 host and a list of allowed path prefixes.
@@ -103,6 +107,7 @@ impl Default for NetworkSection {
         Self {
             zone2_enabled: true,
             allow_hosts: Vec::new(),
+            blocked_hosts: Vec::new(),
             zone1_path_rules: Vec::new(),
             zone2_allow_domains: Vec::new(),
             zone2_max_requests: None,
