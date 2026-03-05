@@ -40,6 +40,12 @@ pub struct RunArgs {
     #[arg(short, long, value_name = "FILE")]
     pub config: Option<std::path::PathBuf>,
 
+    /// Inject a secret: KEY=VALUE.  The real value is never passed to the
+    /// agent; the proxy substitutes it for Zone 1 requests only.  May be
+    /// repeated.  CLI secrets override same-named keys in the config file.
+    #[arg(long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+    pub secret: Vec<String>,
+
     /// Command and arguments to run inside the sandbox
     #[arg(trailing_var_arg = true, required = true)]
     pub cmd: Vec<String>,
@@ -198,6 +204,34 @@ mod tests {
             Command::Run(args) => {
                 assert_eq!(args.cmd, vec!["sh"]);
                 assert_eq!(args.config.unwrap().to_str().unwrap(), "insilo.toml");
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_with_secret() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--secret", "ANTHROPIC_API_KEY=sk-ant-test",
+            "--secret", "OPENAI_API_KEY=sk-openai-test",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.cmd, vec!["claude"]);
+                assert_eq!(args.secret, vec!["ANTHROPIC_API_KEY=sk-ant-test", "OPENAI_API_KEY=sk-openai-test"]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_no_secrets_is_empty() {
+        let cli = Cli::parse_from(["insilo", "run", "--", "echo", "hello"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.secret.is_empty());
             }
             _ => panic!("expected Run"),
         }

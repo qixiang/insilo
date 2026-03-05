@@ -247,7 +247,15 @@ fn validate_or_create_workspace(ws: &std::path::Path) -> anyhow::Result<()> {
 }
 
 fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
-    let cfg = Config::load(args.config.as_ref())?;
+    let mut cfg = Config::load(args.config.as_ref())?;
+
+    // Merge --secret KEY=VALUE flags into config secrets (CLI takes precedence).
+    for kv in &args.secret {
+        let (key, val) = kv.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!("--secret {:?} must be KEY=VALUE", kv)
+        })?;
+        cfg.secrets.insert(key.to_string(), val.to_string());
+    }
 
     let (program, rest) = args
         .cmd
@@ -1037,5 +1045,30 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let err = validate_or_create_workspace(tmp.path()).unwrap_err();
         assert!(err.to_string().contains("not a directory"));
+    }
+
+    // ── --secret flag: KEY=VALUE parsing ─────────────────────────────────────
+
+    #[test]
+    fn secret_kv_valid_parses() {
+        let kv = "ANTHROPIC_API_KEY=sk-ant-test123";
+        let (key, val) = kv.split_once('=').unwrap();
+        assert_eq!(key, "ANTHROPIC_API_KEY");
+        assert_eq!(val, "sk-ant-test123");
+    }
+
+    #[test]
+    fn secret_kv_value_may_contain_equals() {
+        // Values may contain '=' (e.g. base64-encoded tokens).
+        let kv = "TOKEN=abc=def==";
+        let (key, val) = kv.split_once('=').unwrap();
+        assert_eq!(key, "TOKEN");
+        assert_eq!(val, "abc=def==");
+    }
+
+    #[test]
+    fn secret_kv_no_equals_fails() {
+        let kv = "NOEQUALS";
+        assert!(kv.split_once('=').is_none(), "should fail without '='");
     }
 }
