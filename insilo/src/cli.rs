@@ -159,6 +159,10 @@ pub enum GateSubcommand {
         /// Output raw JSONL instead of pretty-printing (useful for piping to jq)
         #[arg(long)]
         json: bool,
+
+        /// Print only the count of matching entries (combine with filters)
+        #[arg(long, short = 'c')]
+        count: bool,
     },
 
     /// Print a summary of gate decisions (counts, top actions, time span)
@@ -222,6 +226,10 @@ pub enum ProxySubcommand {
         /// Output raw JSONL instead of pretty-printing (useful for piping to jq)
         #[arg(long)]
         json: bool,
+
+        /// Print only the count of matching entries (combine with filters)
+        #[arg(long, short = 'c')]
+        count: bool,
     },
     /// Print a summary of proxy traffic (counts, zones, top hosts, bytes, time span)
     Stats {
@@ -400,7 +408,7 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "gate", "log"]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Log { workspace, last, follow, decision, action, since, json } => {
+                GateSubcommand::Log { workspace, last, follow, decision, action, since, json, count } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(!follow);
@@ -408,6 +416,7 @@ mod tests {
                     assert!(action.is_none());
                     assert!(since.is_none());
                     assert!(!json);
+                    assert!(!count);
                 }
                 _ => panic!("expected Log"),
             },
@@ -497,7 +506,7 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "log"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, since, follow, json } => {
+                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, since, follow, json, count } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(zone.is_none());
@@ -509,6 +518,7 @@ mod tests {
                     assert!(since.is_none());
                     assert!(!follow);
                     assert!(!json);
+                    assert!(!count);
                 }
                 other => panic!("expected Log, got {other:?}"),
             },
@@ -662,6 +672,42 @@ mod tests {
                 _ => panic!("expected Log"),
             },
             _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_gate_log_count_flag() {
+        let cli = Cli::parse_from(["insilo", "gate", "log", "--count"]);
+        match cli.command {
+            Command::Gate(a) => match a.subcommand {
+                GateSubcommand::Log { count, .. } => assert!(count),
+                _ => panic!("expected Log"),
+            },
+            _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_count_flag() {
+        let cli = Cli::parse_from(["insilo", "proxy", "log", "--count"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { count, .. } => assert!(count),
+                other => panic!("expected Log, got {other:?}"),
+            },
+            _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_count_short_flag() {
+        let cli = Cli::parse_from(["insilo", "proxy", "log", "-c"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { count, .. } => assert!(count),
+                other => panic!("expected Log, got {other:?}"),
+            },
+            _ => panic!("expected Proxy"),
         }
     }
 

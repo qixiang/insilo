@@ -12,9 +12,9 @@ use crate::cli::{GateArgs, GateSubcommand};
 
 pub fn gate(args: GateArgs) -> i32 {
     match args.subcommand {
-        GateSubcommand::Log { workspace, last, follow, decision, action, since, json } => {
+        GateSubcommand::Log { workspace, last, follow, decision, action, since, json, count } => {
             let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
-            cmd_log(workspace, last, follow, decision, action, since_threshold, json)
+            cmd_log(workspace, last, follow, decision, action, since_threshold, json, count)
         }
         GateSubcommand::Stats { workspace } => cmd_stats(workspace),
     }
@@ -30,6 +30,7 @@ fn cmd_log(
     action: Option<String>,
     since_threshold: Option<u64>,
     json: bool,
+    count: bool,
 ) -> i32 {
     let log_path = workspace
         .canonicalize()
@@ -62,18 +63,24 @@ fn cmd_log(
 
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
+    let mut matched: usize = 0;
     for line in &lines[start..] {
         if passes_filter(line, decision.as_deref(), action.as_deref(), since_threshold) {
-            if json {
+            if count {
+                matched += 1;
+            } else if json {
                 let _ = writeln!(out, "{line}");
             } else {
                 print_entry(&mut out, line, color);
             }
         }
     }
+    if count {
+        let _ = writeln!(out, "{matched}");
+    }
     let _ = out.flush();
 
-    if !follow {
+    if !follow || count {
         return 0;
     }
 
@@ -681,7 +688,7 @@ mod tests {
     #[test]
     fn gate_log_missing_file_returns_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false, false);
         assert_ne!(result, 0);
     }
 
@@ -699,7 +706,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false, false);
         assert_eq!(result, 0);
     }
 
@@ -715,7 +722,7 @@ mod tests {
             content.push('\n');
         }
         std::fs::write(&log_path, &content).unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false, None, None, None, false);
+        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false, None, None, None, false, false);
         assert_eq!(result, 0);
     }
 
@@ -731,7 +738,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, true);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, true, false);
         assert_eq!(result, 0);
     }
 
@@ -878,6 +885,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cmd_stats(tmp.path().to_path_buf()), 0);
+    }
+
+    #[test]
+    fn log_count_mode_returns_zero() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("insilo-gate.jsonl");
+        std::fs::write(
+            &log_path,
+            concat!(
+                r#"{"ts":1704067200,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#, "\n",
+                r#"{"ts":1704067260,"action":"bash","details":"echo","decision":"approved","wait_ms":200}"#, "\n",
+                r#"{"ts":1704067320,"action":"file_delete","details":"/tmp/x","decision":"denied","wait_ms":30000}"#, "\n",
+            ),
+        ).unwrap();
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false, true);
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn log_count_with_filter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("insilo-gate.jsonl");
+        std::fs::write(
+            &log_path,
+            concat!(
+                r#"{"ts":1704067200,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#, "\n",
+                r#"{"ts":1704067260,"action":"bash","details":"echo","decision":"approved","wait_ms":200}"#, "\n",
+                r#"{"ts":1704067320,"action":"file_delete","details":"/tmp/x","decision":"denied","wait_ms":30000}"#, "\n",
+            ),
+        ).unwrap();
+        // Count only denied entries
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, Some("denied".to_string()), None, None, false, true);
+        assert_eq!(result, 0);
     }
 
     #[test]
