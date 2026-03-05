@@ -250,6 +250,22 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let mut action_vec: Vec<(&str, usize)> = action_counts.into_iter().collect();
     action_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
 
+    // Per-tool approval rate: (action → (approved, total)).
+    let mut tool_rates: HashMap<String, (usize, usize)> = HashMap::new();
+    for e in &entries {
+        let action = e["action"].as_str().unwrap_or("?").to_string();
+        let entry = tool_rates.entry(action).or_insert((0, 0));
+        entry.1 += 1;
+        if e["decision"].as_str() == Some("approved") {
+            entry.0 += 1;
+        }
+    }
+    let mut tool_rate_vec: Vec<(String, usize, usize)> = tool_rates
+        .into_iter()
+        .map(|(k, (a, t))| (k, a, t))
+        .collect();
+    tool_rate_vec.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+
     // Time span.
     let first_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).min().unwrap_or(0);
     let last_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).max().unwrap_or(0);
@@ -321,6 +337,26 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
         }
     }
     let _ = writeln!(out);
+
+    // ── Per-tool approval rate ─────────────────────────────────────────────────
+    if tool_rate_vec.len() > 1 || tool_rate_vec.iter().any(|(_, a, t)| *a != *t) {
+        let _ = writeln!(out, "Approval rate by tool:");
+        let tool_col = tool_rate_vec.iter().map(|(a, _, _)| a.len()).max().unwrap_or(4).max(6);
+        for (tool, app, tot) in &tool_rate_vec {
+            let rate = if *tot > 0 { *app as f64 * 100.0 / *tot as f64 } else { 0.0 };
+            let denied = tot - app;
+            if color {
+                let color_code = if rate >= 100.0 { "\x1b[32m" } else if rate >= 50.0 { "\x1b[33m" } else { "\x1b[31m" };
+                let _ = writeln!(
+                    out,
+                    "  {tool:<tool_col$}  {color_code}{rate:5.1}%\x1b[0m  \x1b[2m({app} approved, {denied} denied)\x1b[0m",
+                );
+            } else {
+                let _ = writeln!(out, "  {tool:<tool_col$}  {rate:5.1}%  ({app} approved, {denied} denied)");
+            }
+        }
+        let _ = writeln!(out);
+    }
 
     // ── Human review wait time ────────────────────────────────────────────────
     // Only count entries that went to the TUI (not auto-approved/denied/rate-limited/not-allowed).
@@ -782,6 +818,41 @@ mod tests {
         assert!(passes_filter(line, Some("tui_exited"), None, None));
         assert!(!passes_filter(line, Some("rate_limited"), None, None));
         assert!(passes_filter(line, Some("denied"), None, None));
+    }
+
+    #[test]
+    fn gate_stats_shows_approval_rates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("insilo-gate.jsonl");
+        // bash: 2 approved, 1 denied; file_delete: 0 approved, 2 denied.
+        std::fs::write(
+            &log_path,
+            concat!(
+                r#"{"ts":1,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#, "\n",
+                r#"{"ts":2,"action":"bash","details":"echo hi","decision":"approved","wait_ms":200}"#, "\n",
+                r#"{"ts":3,"action":"bash","details":"rm -rf /","decision":"denied","wait_ms":500}"#, "\n",
+                r#"{"ts":4,"action":"file_delete","details":"/etc/passwd","decision":"denied","wait_ms":0,"auto_deny":true}"#, "\n",
+                r#"{"ts":5,"action":"file_delete","details":"/etc/shadow","decision":"denied","wait_ms":0,"auto_deny":true}"#, "\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(cmd_stats(tmp.path().to_path_buf()), 0);
+    }
+
+    #[test]
+    fn gate_stats_skips_approval_rate_when_all_approved_single_tool() {
+        // Single tool, all approved — section should be skipped.
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("insilo-gate.jsonl");
+        std::fs::write(
+            &log_path,
+            concat!(
+                r#"{"ts":1,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#, "\n",
+                r#"{"ts":2,"action":"bash","details":"pwd","decision":"approved","wait_ms":50}"#, "\n",
+            ),
+        )
+        .unwrap();
+        assert_eq!(cmd_stats(tmp.path().to_path_buf()), 0);
     }
 
     #[test]
