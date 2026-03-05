@@ -12,9 +12,9 @@ use crate::cli::{ProxyArgs, ProxySubcommand};
 
 pub fn proxy(args: ProxyArgs) -> i32 {
     match args.subcommand {
-        ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, since, follow } => {
+        ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, since, follow, json } => {
             let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
-            cmd_log(workspace, last, zone, blocked, host.as_deref(), path.as_deref(), method.as_deref(), status.as_deref(), since_threshold, follow)
+            cmd_log(workspace, last, zone, blocked, host.as_deref(), path.as_deref(), method.as_deref(), status.as_deref(), since_threshold, follow, json)
         }
         ProxySubcommand::Stats { workspace } => cmd_stats(workspace),
     }
@@ -246,6 +246,7 @@ fn cmd_log(
     status_filter: Option<&str>,
     since_threshold: Option<u64>,
     follow: bool,
+    json: bool,
 ) -> i32 {
     let log_path = workspace
         .canonicalize()
@@ -264,7 +265,7 @@ fn cmd_log(
         }
     }
 
-    let color = std::io::stdout().is_terminal();
+    let color = !json && std::io::stdout().is_terminal();
 
     // ── Display existing entries ───────────────────────────────────────────────
     let content = std::fs::read_to_string(&log_path).unwrap_or_default();
@@ -272,7 +273,9 @@ fn cmd_log(
     let start = if let Some(n) = last { lines.len().saturating_sub(n) } else { 0 };
     for line in &lines[start..] {
         if passes_filter(line, zone_filter, blocked_only, host_filter, path_filter, method_filter, status_filter, since_threshold) {
-            if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
+            if json {
+                println!("{line}");
+            } else if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
                 print_entry(&entry, color);
             }
         }
@@ -302,7 +305,9 @@ fn cmd_log(
 
         for line in buf.lines().filter(|l| !l.trim().is_empty()) {
             if passes_filter(line, zone_filter, blocked_only, host_filter, path_filter, method_filter, status_filter, since_threshold) {
-                if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
+                if json {
+                    println!("{line}");
+                } else if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
                     print_entry(&entry, color);
                 }
             }
@@ -497,40 +502,46 @@ mod tests {
     #[test]
     fn log_missing_file_returns_nonzero() {
         let dir = tempfile::tempdir().unwrap();
-        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, false), 0);
+        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, false, false), 0);
     }
 
     #[test]
     fn log_prints_all_entries() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, false, false), 0);
     }
 
     #[test]
     fn log_filter_zone() {
         let dir = write_log(&[REQ, BLK, Z2]);
         // Just confirm it returns 0; output is to stdout (not captured in unit tests).
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(1), false, None, None, None, None, None, false), 0);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(3), false, None, None, None, None, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(1), false, None, None, None, None, None, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(3), false, None, None, None, None, None, false, false), 0);
     }
 
     #[test]
     fn log_filter_blocked() {
         let dir = write_log(&[REQ, BLK]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, true, None, None, None, None, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, true, None, None, None, None, None, false, false), 0);
     }
 
     #[test]
     fn log_last_n() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(1), None, false, None, None, None, None, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(1), None, false, None, None, None, None, None, false, false), 0);
     }
 
     #[test]
     fn log_filter_host_substring() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("anthropic"), None, None, None, None, false), 0);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("nonexistent.host"), None, None, None, None, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("anthropic"), None, None, None, None, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("nonexistent.host"), None, None, None, None, false, false), 0);
+    }
+
+    #[test]
+    fn log_json_mode_returns_zero() {
+        let dir = write_log(&[REQ, BLK, Z2]);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, false, true), 0);
     }
 
     #[test]

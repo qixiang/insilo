@@ -12,9 +12,9 @@ use crate::cli::{GateArgs, GateSubcommand};
 
 pub fn gate(args: GateArgs) -> i32 {
     match args.subcommand {
-        GateSubcommand::Log { workspace, last, follow, decision, action, since } => {
+        GateSubcommand::Log { workspace, last, follow, decision, action, since, json } => {
             let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
-            cmd_log(workspace, last, follow, decision, action, since_threshold)
+            cmd_log(workspace, last, follow, decision, action, since_threshold, json)
         }
         GateSubcommand::Stats { workspace } => cmd_stats(workspace),
     }
@@ -29,6 +29,7 @@ fn cmd_log(
     decision: Option<String>,
     action: Option<String>,
     since_threshold: Option<u64>,
+    json: bool,
 ) -> i32 {
     let log_path = workspace
         .canonicalize()
@@ -47,7 +48,7 @@ fn cmd_log(
         }
     }
 
-    let color = std::io::stdout().is_terminal();
+    let color = !json && std::io::stdout().is_terminal();
 
     // ── Read and display existing entries ─────────────────────────────────────
 
@@ -63,7 +64,11 @@ fn cmd_log(
     let mut out = std::io::BufWriter::new(stdout.lock());
     for line in &lines[start..] {
         if passes_filter(line, decision.as_deref(), action.as_deref(), since_threshold) {
-            print_entry(&mut out, line, color);
+            if json {
+                let _ = writeln!(out, "{line}");
+            } else {
+                print_entry(&mut out, line, color);
+            }
         }
     }
     let _ = out.flush();
@@ -95,7 +100,11 @@ fn cmd_log(
         let mut out = std::io::BufWriter::new(stdout.lock());
         for line in buf.lines().filter(|l| !l.trim().is_empty()) {
             if passes_filter(line, decision.as_deref(), action.as_deref(), since_threshold) {
-                print_entry(&mut out, line, color);
+                if json {
+                    let _ = writeln!(out, "{line}");
+                } else {
+                    print_entry(&mut out, line, color);
+                }
             }
         }
         let _ = out.flush();
@@ -672,7 +681,7 @@ mod tests {
     #[test]
     fn gate_log_missing_file_returns_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false);
         assert_ne!(result, 0);
     }
 
@@ -690,7 +699,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false);
         assert_eq!(result, 0);
     }
 
@@ -706,7 +715,23 @@ mod tests {
             content.push('\n');
         }
         std::fs::write(&log_path, &content).unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false, None, None, None);
+        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false, None, None, None, false);
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn gate_log_json_mode_returns_zero() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("insilo-gate.jsonl");
+        std::fs::write(
+            &log_path,
+            concat!(
+                r#"{"ts":1772352000,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, true);
         assert_eq!(result, 0);
     }
 
