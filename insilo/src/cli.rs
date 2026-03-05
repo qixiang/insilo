@@ -155,6 +155,11 @@ pub struct RunArgs {
     #[arg(long = "env", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
     pub extra_env: Vec<String>,
 
+    /// Grant read-only access to an additional path (added to Landlock
+    /// allowlist).  May be repeated.  Useful for reference repos, docs, etc.
+    #[arg(long, value_name = "PATH", action = clap::ArgAction::Append)]
+    pub read_only: Vec<std::path::PathBuf>,
+
     /// Command and arguments to run inside the sandbox
     #[arg(trailing_var_arg = true, required = true)]
     pub cmd: Vec<String>,
@@ -974,6 +979,36 @@ mod tests {
         match cli.command {
             Command::Run(args) => {
                 assert!(args.timeout.is_none());
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_read_only_flag() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--read-only", "/usr/share/docs",
+            "--read-only", "/opt/reference",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.read_only, vec![
+                    std::path::PathBuf::from("/usr/share/docs"),
+                    std::path::PathBuf::from("/opt/reference"),
+                ]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_read_only_default_empty() {
+        let cli = Cli::parse_from(["insilo", "run", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.read_only.is_empty());
             }
             _ => panic!("expected Run"),
         }

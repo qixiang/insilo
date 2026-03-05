@@ -299,6 +299,20 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         cfg.secrets.insert(key.to_string(), val.to_string());
     }
 
+    // Validate --read-only paths early (before dry-run exit).
+    let read_only_resolved: Vec<PathBuf> = args
+        .read_only
+        .iter()
+        .map(|p| {
+            let resolved = p.canonicalize().unwrap_or_else(|_| p.clone());
+            if !resolved.exists() {
+                Err(anyhow::anyhow!("--read-only path {:?} does not exist", p))
+            } else {
+                Ok(resolved)
+            }
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+
     // ── Dry-run: print effective config and exit ───────────────────────────
     if args.dry_run {
         // Mask secret values for display.
@@ -394,7 +408,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     // add the binary's parent directory to the Landlock allowlist so the
     // sandboxed agent can exec() it.
 
-    let mut extra_ro_paths: Vec<PathBuf> = Vec::new();
+    let mut extra_ro_paths: Vec<PathBuf> = read_only_resolved;
     let _mcp_guard;  // held until run_inner returns (after child exits)
 
     if cfg.gate.enabled {
@@ -1322,6 +1336,63 @@ mod tests {
     }
 
     #[test]
+    fn dry_run_with_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, "[sandbox]\nworkspace = \".\"\n").unwrap();
+        // Create a directory to use as --read-only
+        let ro_dir = tmp.path().join("reference");
+        std::fs::create_dir(&ro_dir).unwrap();
+        let args = RunArgs {
+            config: Some(cfg_path),
+            workspace: None,
+            allow: vec![],
+            zone2_allow: vec![],
+            no_zone2: false,
+            no_seccomp: false,
+            no_landlock: false,
+            gate: false,
+            quiet: false,
+            timeout: None,
+            dry_run: true,
+            env_file: None,
+            secret: vec![],
+            extra_env: vec![],
+            read_only: vec![ro_dir],
+            cmd: vec!["echo".into()],
+        };
+        let code = run(args);
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn read_only_nonexistent_path_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, "[sandbox]\nworkspace = \".\"\n").unwrap();
+        let args = RunArgs {
+            config: Some(cfg_path),
+            workspace: None,
+            allow: vec![],
+            zone2_allow: vec![],
+            no_zone2: false,
+            no_seccomp: false,
+            no_landlock: false,
+            gate: false,
+            quiet: false,
+            timeout: None,
+            dry_run: true,
+            env_file: None,
+            secret: vec![],
+            extra_env: vec![],
+            read_only: vec![std::path::PathBuf::from("/nonexistent/path/xyz")],
+            cmd: vec!["echo".into()],
+        };
+        let code = run(args);
+        assert_ne!(code, 0, "should fail for nonexistent --read-only path");
+    }
+
+    #[test]
     fn config_timeout_defaults_to_none() {
         let cfg = crate::config::Config::default_config();
         assert!(cfg.sandbox.timeout.is_none());
@@ -1347,6 +1418,7 @@ mod tests {
             env_file: None,
             secret: vec![],
             extra_env: vec![],
+            read_only: vec![],
             cmd: vec!["echo".into()],
         };
         let code = run(args);
@@ -1374,6 +1446,7 @@ mod tests {
             env_file: None,
             secret: vec!["KEY=secret_value_12345".into()],
             extra_env: vec![],
+            read_only: vec![],
             cmd: vec!["echo".into(), "hello".into()],
         };
         let code = run(args);
