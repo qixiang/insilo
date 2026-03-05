@@ -24,12 +24,18 @@ pub struct Config {
 pub struct SandboxSection {
     /// Directory the agent gets read-write access to.
     pub workspace: PathBuf,
+    /// Auto-terminate the sandbox after this duration (e.g. "30m", "2h", "90s").
+    /// `None` (the default) means no timeout.  The CLI `--timeout` flag
+    /// overrides this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
 }
 
 impl Default for SandboxSection {
     fn default() -> Self {
         Self {
             workspace: PathBuf::from("."),
+            timeout: None,
         }
     }
 }

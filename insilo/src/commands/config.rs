@@ -89,6 +89,16 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         });
     }
 
+    // Validate timeout duration string.
+    if let Some(ref t) = cfg.sandbox.timeout {
+        if crate::commands::gate::parse_since(t).is_none() {
+            issues.push(Issue {
+                severity: Severity::Error,
+                message: format!("sandbox.timeout {:?} is not a valid duration — expected e.g. 30m, 2h, 90s", t),
+            });
+        }
+    }
+
     // ── gate ──────────────────────────────────────────────────────────────────
 
     if cfg.gate.enabled && find_gate_binary().is_none() {
@@ -307,7 +317,7 @@ mod tests {
 
     fn base_cfg() -> Config {
         Config {
-            sandbox: SandboxSection { workspace: std::env::temp_dir() },
+            sandbox: SandboxSection { workspace: std::env::temp_dir(), timeout: None },
             network: NetworkSection { zone2_enabled: true, allow_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: HashMap::new(),
             security: SecuritySection {
@@ -576,5 +586,21 @@ mod tests {
         cfg.secrets.insert("ANTHROPIC_API_KEY".into(), "sk-ant-test".into());
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("secrets are defined")));
+    }
+
+    #[test]
+    fn invalid_sandbox_timeout_is_error() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.timeout = Some("notaduration".into());
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("sandbox.timeout")));
+    }
+
+    #[test]
+    fn valid_sandbox_timeout_is_ok() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.timeout = Some("30m".into());
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("sandbox.timeout")));
     }
 }

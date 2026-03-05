@@ -384,6 +384,19 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         _mcp_guard = None;
     }
 
+    // Parse --timeout (CLI overrides config).
+    let timeout_str = args.timeout.as_deref().or(cfg.sandbox.timeout.as_deref());
+    let timeout_duration = if let Some(t) = timeout_str {
+        let secs = crate::commands::gate::parse_since(t)
+            .ok_or_else(|| anyhow::anyhow!("invalid timeout {:?} — expected e.g. 30m, 2h, 90s", t))?;
+        if secs == 0 {
+            anyhow::bail!("timeout must be > 0");
+        }
+        Some(std::time::Duration::from_secs(secs))
+    } else {
+        None
+    };
+
     info!(
         proxy_port,
         dns_port,
@@ -396,7 +409,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     );
 
     if !args.quiet {
-        print_startup_banner(&cfg, proxy_port, dns_port);
+        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration);
     }
 
     // ── Build child Command ─────────────────────────────────────────────────
@@ -434,18 +447,6 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         } else {
             None
         };
-
-    // Parse --timeout into a Duration.
-    let timeout_duration = if let Some(ref t) = args.timeout {
-        let secs = crate::commands::gate::parse_since(t)
-            .ok_or_else(|| anyhow::anyhow!("invalid --timeout {:?} — expected e.g. 30m, 2h, 90s", t))?;
-        if secs == 0 {
-            anyhow::bail!("--timeout must be > 0");
-        }
-        Some(std::time::Duration::from_secs(secs))
-    } else {
-        None
-    };
 
     let exit_code = if namespace_enabled {
         run_with_namespace(
@@ -528,7 +529,7 @@ fn fmt_proxy_bytes(bytes: u64) -> String {
 }
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
-fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16) {
+fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>) {
     use std::io::{IsTerminal, Write};
 
     let color = std::io::stderr().is_terminal();
@@ -613,7 +614,17 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16) {
     // Security features.
     let ns_str = if cfg.security.network_namespace { on.as_str() } else { off.as_str() };
     let sc_str = if cfg.security.seccomp { on.as_str() } else { off.as_str() };
-    let _ = writeln!(err, "  namespace  {ns_str}    seccomp  {sc_str}");
+    let timeout_str = if let Some(dur) = timeout {
+        let secs = dur.as_secs();
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        let formatted = if h > 0 { format!("{h}h{m}m") } else if m > 0 { format!("{m}m{s}s") } else { format!("{s}s") };
+        format!("    timeout  {formatted}")
+    } else {
+        String::new()
+    };
+    let _ = writeln!(err, "  namespace  {ns_str}    seccomp  {sc_str}{timeout_str}");
 
     // Gate.
     if cfg.gate.enabled {
@@ -1075,7 +1086,7 @@ mod tests {
     fn make_cfg(zone2: bool, allow_hosts: Vec<&str>, namespace: bool, seccomp: bool, gate: bool) -> Config {
         use crate::config::{GateSection, NetworkSection, SandboxSection, SecuritySection};
         Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from(".") },
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("."), timeout: None },
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
@@ -1093,26 +1104,26 @@ mod tests {
     #[test]
     fn startup_banner_default_config_does_not_panic() {
         let cfg = Config::default_config();
-        print_startup_banner(&cfg, 8080, 5353);
+        print_startup_banner(&cfg, 8080, 5353, None);
     }
 
     #[test]
     fn startup_banner_no_zone1_hosts() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678);
+        print_startup_banner(&cfg, 1234, 5678, None);
     }
 
     #[test]
     fn startup_banner_many_zone1_hosts() {
         let cfg = make_cfg(true, vec!["a.com", "b.com", "c.com", "d.com", "e.com"], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678);
+        print_startup_banner(&cfg, 1234, 5678, None);
     }
 
     #[test]
     fn startup_banner_gate_with_all_options() {
         use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
         let cfg = Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp") },
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), timeout: None },
             network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: Default::default(),
             security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
@@ -1125,7 +1136,7 @@ mod tests {
                 allowed_tools: vec!["read_file".into(), "bash".into()],
             },
         };
-        print_startup_banner(&cfg, 9999, 4444);
+        print_startup_banner(&cfg, 9999, 4444, None);
     }
 
     // ── validate_or_create_workspace ─────────────────────────────────────────
@@ -1241,5 +1252,27 @@ mod tests {
         assert_eq!(parse_since(""), None);
         assert_eq!(parse_since("abc"), None);
         assert_eq!(parse_since("5x"), None);
+    }
+
+    #[test]
+    fn startup_banner_with_timeout() {
+        let cfg = make_cfg(true, vec![], false, false, false);
+        print_startup_banner(&cfg, 1234, 5678, Some(std::time::Duration::from_secs(1800)));
+    }
+
+    #[test]
+    fn config_timeout_round_trips() {
+        let toml_str = "[sandbox]\nworkspace = \".\"\ntimeout = \"30m\"\n";
+        let cfg: crate::config::Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.sandbox.timeout.as_deref(), Some("30m"));
+        let s = cfg.to_toml();
+        let cfg2: crate::config::Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.sandbox.timeout.as_deref(), Some("30m"));
+    }
+
+    #[test]
+    fn config_timeout_defaults_to_none() {
+        let cfg = crate::config::Config::default_config();
+        assert!(cfg.sandbox.timeout.is_none());
     }
 }

@@ -1,5 +1,8 @@
 [sandbox]
 workspace = "."
+# Auto-terminate the sandbox after this duration (e.g. "30m", "2h", "90s").
+# The CLI --timeout flag overrides this.  Default: no timeout.
+# timeout = "2h"
 
 [network]
 zone2_enabled = true
