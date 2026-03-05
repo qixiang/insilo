@@ -538,7 +538,7 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16) {
             z2_extras.push(format!("max {n} requests"));
         }
         if let Some(b) = cfg.network.zone2_max_bytes {
-            z2_extras.push(format!("max {b} bytes"));
+            z2_extras.push(format!("max {}", fmt_proxy_bytes(b)));
         }
         let z2_extra = if z2_extras.is_empty() {
             String::new()

@@ -322,6 +322,32 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     }
     let _ = writeln!(out);
 
+    // ── Human review wait time ────────────────────────────────────────────────
+    // Only count entries that went to the TUI (not auto-approved/denied/rate-limited/not-allowed).
+    let human_wait_ms: Vec<u64> = entries
+        .iter()
+        .filter(|e| {
+            e["auto"].as_bool() != Some(true)
+                && e["auto_deny"].as_bool() != Some(true)
+                && e["rate_limited"].as_bool() != Some(true)
+                && e["tui_exited"].as_bool() != Some(true)
+                && e["not_allowed"].as_bool() != Some(true)
+        })
+        .filter_map(|e| e["wait_ms"].as_u64())
+        .collect();
+    if !human_wait_ms.is_empty() {
+        let avg_ms = human_wait_ms.iter().sum::<u64>() / human_wait_ms.len() as u64;
+        let max_ms = human_wait_ms.iter().copied().max().unwrap_or(0);
+        let _ = writeln!(
+            out,
+            "Human wait: avg {}  max {}  ({} reviewed)",
+            fmt_wait(avg_ms),
+            fmt_wait(max_ms),
+            human_wait_ms.len(),
+        );
+        let _ = writeln!(out);
+    }
+
     // ── Time span ─────────────────────────────────────────────────────────────
     let span_secs = last_ts.saturating_sub(first_ts);
     let _ = writeln!(
