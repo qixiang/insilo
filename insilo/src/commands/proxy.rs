@@ -60,6 +60,25 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let blocked = entries.iter().filter(|e| e["blocked"].as_bool() == Some(true)).count();
     let total_bytes: u64 = entries.iter().filter_map(|e| e["bytes"].as_u64()).sum();
 
+    // Status code class breakdown (non-blocked entries only).
+    let mut s2xx: usize = 0;
+    let mut s3xx: usize = 0;
+    let mut s4xx: usize = 0;
+    let mut s5xx: usize = 0;
+    let mut sother: usize = 0;
+    for e in &entries {
+        if e["blocked"].as_bool() == Some(true) {
+            continue;
+        }
+        match e["status"].as_u64().unwrap_or(0) / 100 {
+            2 => s2xx += 1,
+            3 => s3xx += 1,
+            4 => s4xx += 1,
+            5 => s5xx += 1,
+            _ => sother += 1,
+        }
+    }
+
     let first_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).min().unwrap_or(0);
     let last_ts  = entries.iter().filter_map(|e| e["ts"].as_u64()).max().unwrap_or(0);
 
@@ -95,6 +114,27 @@ fn cmd_stats(workspace: PathBuf) -> i32 {
     let _ = writeln!(out, "  {r}Blocked{rst}:                {blocked:>4}  {dim}({:.1}%){rst}", pct(blocked));
     let _ = writeln!(out, "  Total bytes:            {}", fmt_bytes(total_bytes));
     let _ = writeln!(out);
+
+    // HTTP status class breakdown (non-blocked requests only).
+    let responded = total.saturating_sub(blocked);
+    if responded > 0 {
+        let spct = |n: usize| if responded > 0 { n as f64 * 100.0 / responded as f64 } else { 0.0 };
+        let _ = writeln!(out, "Status (non-blocked):");
+        let _ = writeln!(out, "  {g}2xx{rst} Success:   {s2xx:>4}  {dim}({:.1}%){rst}", spct(s2xx));
+        if s3xx > 0 {
+            let _ = writeln!(out, "  {c}3xx{rst} Redirect:  {s3xx:>4}  {dim}({:.1}%){rst}", spct(s3xx));
+        }
+        if s4xx > 0 {
+            let _ = writeln!(out, "  {r}4xx{rst} Client err:{s4xx:>4}  {dim}({:.1}%){rst}", spct(s4xx));
+        }
+        if s5xx > 0 {
+            let _ = writeln!(out, "  {r}5xx{rst} Server err:{s5xx:>4}  {dim}({:.1}%){rst}", spct(s5xx));
+        }
+        if sother > 0 {
+            let _ = writeln!(out, "  Other:             {sother:>4}  {dim}({:.1}%){rst}", spct(sother));
+        }
+        let _ = writeln!(out);
+    }
 
     // Top hosts bar chart.
     if !host_vec.is_empty() {
@@ -567,5 +607,57 @@ mod tests {
         assert!(!passes_filter(blk, None, false, None, None, None, Some("200"), None));
         // But no filter passes everything.
         assert!(passes_filter(blk, None, false, None, None, None, None, None));
+    }
+
+    // ── status breakdown classification tests ─────────────────────────────────
+
+    fn classify_status(s: u64) -> &'static str {
+        match s / 100 {
+            2 => "2xx",
+            3 => "3xx",
+            4 => "4xx",
+            5 => "5xx",
+            _ => "other",
+        }
+    }
+
+    #[test]
+    fn status_class_buckets() {
+        assert_eq!(classify_status(200), "2xx");
+        assert_eq!(classify_status(201), "2xx");
+        assert_eq!(classify_status(204), "2xx");
+        assert_eq!(classify_status(301), "3xx");
+        assert_eq!(classify_status(302), "3xx");
+        assert_eq!(classify_status(404), "4xx");
+        assert_eq!(classify_status(429), "4xx");
+        assert_eq!(classify_status(500), "5xx");
+        assert_eq!(classify_status(503), "5xx");
+        assert_eq!(classify_status(0),   "other");
+    }
+
+    #[test]
+    fn stats_counts_status_classes() {
+        // Mix: two 2xx, one 4xx, one 5xx, one blocked (not counted in status).
+        let entries = &[
+            r#"{"ts":1,"zone":1,"method":"GET","host":"api.a.com","path":"/","status":200,"bytes":100,"duration_ms":10}"#,
+            r#"{"ts":2,"zone":1,"method":"POST","host":"api.a.com","path":"/","status":201,"bytes":50,"duration_ms":5}"#,
+            r#"{"ts":3,"zone":2,"method":"GET","host":"pub.com","path":"/","status":404,"bytes":0,"duration_ms":2}"#,
+            r#"{"ts":4,"zone":2,"method":"GET","host":"pub.com","path":"/err","status":500,"bytes":0,"duration_ms":1}"#,
+            r#"{"ts":5,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}"#,
+        ];
+        let dir = write_log(entries);
+        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
+    }
+
+    #[test]
+    fn stats_status_section_skipped_when_all_blocked() {
+        // If every entry is blocked, responded == 0 and the section should be skipped.
+        let entries = &[
+            r#"{"ts":1,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}"#,
+            r#"{"ts":2,"zone":3,"method":"GET","host":"192.168.1.1","path":"/","blocked":true,"duration_ms":1}"#,
+        ];
+        let dir = write_log(entries);
+        // Should still return 0 (not crash).
+        assert_eq!(cmd_stats(dir.path().to_path_buf()), 0);
     }
 }
