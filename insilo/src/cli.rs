@@ -319,6 +319,11 @@ pub enum ProxySubcommand {
         #[arg(long, value_name = "STATUS")]
         status: Option<String>,
 
+        /// Filter blocked entries by reason (zone3_blocked, method_not_allowed,
+        /// path_not_allowed, rate_limited).  Implies --blocked.
+        #[arg(long, value_name = "REASON")]
+        reason: Option<String>,
+
         /// Show only entries from the last DURATION (e.g. 5m, 1h, 90s)
         #[arg(long, value_name = "DURATION")]
         since: Option<String>,
@@ -712,7 +717,7 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "log"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, since, follow, json, count } => {
+                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, reason, since, follow, json, count } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(zone.is_none());
@@ -721,6 +726,7 @@ mod tests {
                     assert!(path.is_none());
                     assert!(method.is_none());
                     assert!(status.is_none());
+                    assert!(reason.is_none());
                     assert!(since.is_none());
                     assert!(!follow);
                     assert!(!json);
@@ -1134,6 +1140,20 @@ mod tests {
                 assert_eq!(shell, clap_complete::Shell::Zsh);
             }
             _ => panic!("expected Completions"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_reason_filter() {
+        let cli = Cli::parse_from(["insilo", "proxy", "log", "--reason", "zone3_blocked"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { reason, .. } => {
+                    assert_eq!(reason, Some("zone3_blocked".to_string()));
+                }
+                other => panic!("expected Log, got {other:?}"),
+            },
+            _ => panic!("expected Proxy"),
         }
     }
 
