@@ -16,16 +16,16 @@ pub fn proxy(args: ProxyArgs) -> i32 {
             let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
             cmd_log(workspace, last, zone, blocked, host.as_deref(), path.as_deref(), method.as_deref(), status.as_deref(), since_threshold, follow, json, count)
         }
-        ProxySubcommand::Stats { workspace, since } => {
+        ProxySubcommand::Stats { workspace, since, json } => {
             let since_threshold = since.as_deref().and_then(|s| crate::commands::gate::parse_since_threshold(s));
-            cmd_stats(workspace, since_threshold)
+            cmd_stats(workspace, since_threshold, json)
         }
     }
 }
 
 // ── proxy stats ───────────────────────────────────────────────────────────────
 
-fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>) -> i32 {
+fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
@@ -112,6 +112,41 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>) -> i32 {
     let mut host_vec: Vec<(String, usize)> = host_counts.into_iter().collect();
     host_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     host_vec.truncate(10);
+
+    // ── JSON output ──────────────────────────────────────────────────────────
+    if json {
+        let hosts: serde_json::Value = host_vec
+            .iter()
+            .map(|(h, c)| serde_json::json!({"host": h, "count": c}))
+            .collect();
+        let methods: serde_json::Value = method_vec
+            .iter()
+            .map(|(m, c)| serde_json::json!({"method": m, "count": c}))
+            .collect();
+        let mut obj = serde_json::json!({
+            "total": total,
+            "zone1": zone1,
+            "zone2": zone2,
+            "zone3": zone3,
+            "blocked": blocked,
+            "total_bytes": total_bytes,
+            "status": {"2xx": s2xx, "3xx": s3xx, "4xx": s4xx, "5xx": s5xx, "other": sother},
+            "methods": methods,
+            "top_hosts": hosts,
+            "first_ts": first_ts,
+            "last_ts": last_ts,
+        });
+        if !durations.is_empty() {
+            let n = durations.len();
+            let avg = durations.iter().sum::<u64>() as f64 / n as f64;
+            let p50 = durations[n / 2];
+            let p95 = durations[(n as f64 * 0.95) as usize].min(*durations.last().unwrap());
+            let max = *durations.last().unwrap();
+            obj["response_time"] = serde_json::json!({"avg_ms": avg, "p50_ms": p50, "p95_ms": p95, "max_ms": max});
+        }
+        println!("{}", serde_json::to_string(&obj).unwrap());
+        return 0;
+    }
 
     let color = std::io::stdout().is_terminal();
     let mut out = std::io::stdout().lock();
@@ -603,19 +638,19 @@ mod tests {
     #[test]
     fn stats_missing_file_returns_nonzero() {
         let dir = tempfile::tempdir().unwrap();
-        assert_ne!(cmd_stats(dir.path().to_path_buf(), None), 0);
+        assert_ne!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
     fn stats_returns_zero_on_valid_log() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
     fn stats_returns_zero_on_empty_log() {
         let dir = write_log(&[]);
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
@@ -706,7 +741,7 @@ mod tests {
             r#"{"ts":5,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}"#,
         ];
         let dir = write_log(entries);
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
@@ -718,7 +753,7 @@ mod tests {
         ];
         let dir = write_log(entries);
         // Should still return 0 (not crash).
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
@@ -731,7 +766,7 @@ mod tests {
             r#"{"ts":4,"zone":2,"method":"HEAD","host":"b.com","path":"/","status":200,"bytes":0,"duration_ms":5}"#,
         ];
         let dir = write_log(entries);
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
@@ -754,7 +789,13 @@ mod tests {
             r#"{"ts":1,"zone":1,"method":"GET","host":"a.com","path":"/","status":200,"bytes":10,"duration_ms":42}"#,
         ];
         let dir = write_log(entries);
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), None), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
+    }
+
+    #[test]
+    fn stats_json_returns_zero() {
+        let dir = write_log(&[REQ, BLK, Z2]);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None, true), 0);
     }
 
     #[test]
@@ -765,7 +806,7 @@ mod tests {
         ];
         let dir = write_log(entries);
         // With a threshold that excludes the old entry.
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(5000)), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(5000), false), 0);
     }
 
     #[test]
@@ -775,6 +816,6 @@ mod tests {
         ];
         let dir = write_log(entries);
         // Threshold far in the future → all entries filtered out.
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(9999999999)), 0);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(9999999999), false), 0);
     }
 }

@@ -174,6 +174,10 @@ pub enum GateSubcommand {
         /// Limit stats to entries from the last DURATION (e.g. 5m, 1h, 90s)
         #[arg(long, value_name = "DURATION")]
         since: Option<String>,
+
+        /// Output stats as a single JSON object (useful for scripting)
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -244,6 +248,10 @@ pub enum ProxySubcommand {
         /// Limit stats to entries from the last DURATION (e.g. 5m, 1h, 90s)
         #[arg(long, value_name = "DURATION")]
         since: Option<String>,
+
+        /// Output stats as a single JSON object (useful for scripting)
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -500,9 +508,10 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "gate", "stats"]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Stats { workspace, since } => {
+                GateSubcommand::Stats { workspace, since, json } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(since.is_none());
+                    assert!(!json);
                 }
                 _ => panic!("expected Stats"),
             },
@@ -584,9 +593,10 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "stats"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Stats { workspace, since } => {
+                ProxySubcommand::Stats { workspace, since, json } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(since.is_none());
+                    assert!(!json);
                 }
                 other => panic!("expected Stats, got {other:?}"),
             },
@@ -719,6 +729,30 @@ mod tests {
                 GateSubcommand::Stats { since, .. } => {
                     assert_eq!(since.as_deref(), Some("2h"));
                 }
+                _ => panic!("expected Stats"),
+            },
+            _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_stats_json_flag() {
+        let cli = Cli::parse_from(["insilo", "proxy", "stats", "--json"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Stats { json, .. } => assert!(json),
+                other => panic!("expected Stats, got {other:?}"),
+            },
+            _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_gate_stats_json_flag() {
+        let cli = Cli::parse_from(["insilo", "gate", "stats", "--json"]);
+        match cli.command {
+            Command::Gate(a) => match a.subcommand {
+                GateSubcommand::Stats { json, .. } => assert!(json),
                 _ => panic!("expected Stats"),
             },
             _ => panic!("expected Gate"),

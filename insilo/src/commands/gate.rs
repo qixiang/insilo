@@ -16,9 +16,9 @@ pub fn gate(args: GateArgs) -> i32 {
             let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
             cmd_log(workspace, last, follow, decision, action, since_threshold, json, count)
         }
-        GateSubcommand::Stats { workspace, since } => {
+        GateSubcommand::Stats { workspace, since, json } => {
             let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
-            cmd_stats(workspace, since_threshold)
+            cmd_stats(workspace, since_threshold, json)
         }
     }
 }
@@ -224,7 +224,7 @@ pub(super) fn parse_since_threshold(s: &str) -> Option<u64> {
 
 // ── gate stats ────────────────────────────────────────────────────────────────
 
-fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>) -> i32 {
+fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
@@ -291,6 +291,34 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>) -> i32 {
     // Time span.
     let first_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).min().unwrap_or(0);
     let last_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).max().unwrap_or(0);
+
+    // ── JSON output ──────────────────────────────────────────────────────────
+    if json {
+        let actions: serde_json::Value = action_vec
+            .iter()
+            .map(|(a, c)| serde_json::json!({"action": a, "count": c}))
+            .collect();
+        let tools: serde_json::Value = tool_rate_vec
+            .iter()
+            .map(|(t, a, tot)| serde_json::json!({"tool": t, "approved": a, "total": tot}))
+            .collect();
+        let obj = serde_json::json!({
+            "total": total,
+            "approved": approved,
+            "denied": denied,
+            "auto_approved": auto_approved,
+            "auto_denied": auto_denied,
+            "rate_limited": rate_limited,
+            "tui_exited": tui_exited,
+            "not_allowed": not_allowed,
+            "actions": actions,
+            "tool_rates": tools,
+            "first_ts": first_ts,
+            "last_ts": last_ts,
+        });
+        println!("{}", serde_json::to_string(&obj).unwrap());
+        return 0;
+    }
 
     let color = std::io::stdout().is_terminal();
     let stdout = std::io::stdout();
@@ -751,7 +779,7 @@ mod tests {
     #[test]
     fn gate_stats_missing_file_returns_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
-        let result = cmd_stats(tmp.path().to_path_buf(), None);
+        let result = cmd_stats(tmp.path().to_path_buf(), None, false);
         assert_ne!(result, 0);
     }
 
@@ -768,7 +796,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_stats(tmp.path().to_path_buf(), None);
+        let result = cmd_stats(tmp.path().to_path_buf(), None, false);
         assert_eq!(result, 0);
     }
 
@@ -874,7 +902,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
@@ -890,7 +918,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
@@ -927,6 +955,20 @@ mod tests {
     }
 
     #[test]
+    fn gate_stats_json_returns_zero() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log_path = tmp.path().join("insilo-gate.jsonl");
+        std::fs::write(
+            &log_path,
+            concat!(
+                r#"{"ts":1704067200,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#, "\n",
+                r#"{"ts":1704067260,"action":"file_delete","details":"/tmp/x","decision":"denied","wait_ms":30000}"#, "\n",
+            ),
+        ).unwrap();
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, true), 0);
+    }
+
+    #[test]
     fn gate_stats_since_filters_old_entries() {
         let tmp = tempfile::tempdir().unwrap();
         let log_path = tmp.path().join("insilo-gate.jsonl");
@@ -939,7 +981,7 @@ mod tests {
             ),
         ).unwrap();
         // With a threshold that excludes the old entry, stats should still succeed.
-        assert_eq!(cmd_stats(tmp.path().to_path_buf(), Some(5000)), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), Some(5000), false), 0);
     }
 
     #[test]
