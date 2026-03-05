@@ -40,6 +40,19 @@ pub struct RunArgs {
     #[arg(short, long, value_name = "FILE")]
     pub config: Option<std::path::PathBuf>,
 
+    /// Override sandbox.workspace (agent read-write directory)
+    #[arg(long, value_name = "DIR")]
+    pub workspace: Option<std::path::PathBuf>,
+
+    /// Add a Zone 1 host (full access + secret injection).  May be repeated.
+    /// Appends to network.allow_hosts from the config file.
+    #[arg(long, value_name = "HOST", action = clap::ArgAction::Append)]
+    pub allow: Vec<String>,
+
+    /// Disable Zone 2 (public web GET/HEAD) traffic for this session
+    #[arg(long)]
+    pub no_zone2: bool,
+
     /// Inject a secret: KEY=VALUE.  The real value is never passed to the
     /// agent; the proxy substitutes it for Zone 1 requests only.  May be
     /// repeated.  CLI secrets override same-named keys in the config file.
@@ -232,6 +245,38 @@ mod tests {
         match cli.command {
             Command::Run(args) => {
                 assert!(args.secret.is_empty());
+                assert!(args.allow.is_empty());
+                assert!(!args.no_zone2);
+                assert!(args.workspace.is_none());
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_with_allow_and_no_zone2() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--allow", "api.anthropic.com",
+            "--allow", "api.openai.com",
+            "--no-zone2",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.allow, vec!["api.anthropic.com", "api.openai.com"]);
+                assert!(args.no_zone2);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_with_workspace() {
+        let cli = Cli::parse_from(["insilo", "run", "--workspace", "/tmp/myproject", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.workspace.unwrap().to_str().unwrap(), "/tmp/myproject");
             }
             _ => panic!("expected Run"),
         }

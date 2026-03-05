@@ -249,7 +249,18 @@ fn validate_or_create_workspace(ws: &std::path::Path) -> anyhow::Result<()> {
 fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let mut cfg = Config::load(args.config.as_ref())?;
 
-    // Merge --secret KEY=VALUE flags into config secrets (CLI takes precedence).
+    // Apply CLI overrides to config.
+    if let Some(ws) = args.workspace {
+        cfg.sandbox.workspace = ws;
+    }
+    for host in &args.allow {
+        if !cfg.network.allow_hosts.contains(host) {
+            cfg.network.allow_hosts.push(host.clone());
+        }
+    }
+    if args.no_zone2 {
+        cfg.network.zone2_enabled = false;
+    }
     for kv in &args.secret {
         let (key, val) = kv.split_once('=').ok_or_else(|| {
             anyhow::anyhow!("--secret {:?} must be KEY=VALUE", kv)
