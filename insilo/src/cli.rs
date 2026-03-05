@@ -62,6 +62,11 @@ pub struct RunArgs {
     #[arg(long)]
     pub quiet: bool,
 
+    /// Auto-terminate the sandbox after DURATION (e.g. 30m, 2h, 90s).
+    /// The child process is killed with SIGTERM, then SIGKILL after 5s.
+    #[arg(long, value_name = "DURATION")]
+    pub timeout: Option<String>,
+
     /// Load secrets from a .env file (KEY=VALUE per line).  Blank lines and
     /// lines starting with '#' are ignored.  May be combined with --secret.
     /// Env-file values are overridden by --secret for the same key.
@@ -605,6 +610,28 @@ mod tests {
         match cli.command {
             Command::Run(args) => {
                 assert!(args.quiet);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_timeout_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--timeout", "30m", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.timeout.as_deref(), Some("30m"));
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_timeout_absent_is_none() {
+        let cli = Cli::parse_from(["insilo", "run", "--", "echo", "hi"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.timeout.is_none());
             }
             _ => panic!("expected Run"),
         }

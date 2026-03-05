@@ -435,6 +435,18 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             None
         };
 
+    // Parse --timeout into a Duration.
+    let timeout_duration = if let Some(ref t) = args.timeout {
+        let secs = crate::commands::gate::parse_since(t)
+            .ok_or_else(|| anyhow::anyhow!("invalid --timeout {:?} — expected e.g. 30m, 2h, 90s", t))?;
+        if secs == 0 {
+            anyhow::bail!("--timeout must be > 0");
+        }
+        Some(std::time::Duration::from_secs(secs))
+    } else {
+        None
+    };
+
     let exit_code = if namespace_enabled {
         run_with_namespace(
             cmd,
@@ -449,9 +461,10 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             extra_ro_paths,
             ca_file,
             zone2_limiter,
+            timeout_duration,
         )
     } else {
-        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file, zone2_limiter)
+        run_default(cmd, workspace, seccomp_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file, zone2_limiter, timeout_duration)
     };
 
     // Print gate session summary after the agent exits.
@@ -645,6 +658,7 @@ fn run_default(
     extra_ro_paths: Vec<PathBuf>,
     ca_file: NamedTempFile,
     zone2_limiter: Option<Arc<Zone2Limiter>>,
+    timeout: Option<std::time::Duration>,
 ) -> anyhow::Result<i32> {
     let mut ll_cfg = LandlockConfig::new(&workspace);
     ll_cfg.read_only_paths.extend(extra_ro_paths);
@@ -680,12 +694,49 @@ fn run_default(
         serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
         let mut child = child;
-        let status = tokio::task::spawn_blocking(move || child.wait()).await??;
-        Ok::<i32, anyhow::Error>(status.code().unwrap_or(1))
+        let child_id = child.id();
+        let wait_handle = tokio::task::spawn_blocking(move || child.wait());
+
+        if let Some(dur) = timeout {
+            tokio::select! {
+                result = wait_handle => {
+                    let status = result??;
+                    Ok::<i32, anyhow::Error>(status.code().unwrap_or(1))
+                }
+                _ = tokio::time::sleep(dur) => {
+                    eprintln!("insilo: --timeout reached, terminating sandbox");
+                    kill_child_graceful(child_id);
+                    Ok(124) // same as `timeout` command
+                }
+            }
+        } else {
+            let status = wait_handle.await??;
+            Ok(status.code().unwrap_or(1))
+        }
     })?;
 
     drop(ca_file);
     Ok(exit_code)
+}
+
+/// Send SIGTERM to a child process, wait 5 seconds, then SIGKILL if still alive.
+fn kill_child_graceful(pid: u32) {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let nix_pid = Pid::from_raw(pid as i32);
+    let _ = kill(nix_pid, Signal::SIGTERM);
+
+    // Give the child 5s to exit gracefully.
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Check if process still exists (signal 0 = probe).
+        if kill(nix_pid, None).is_err() {
+            return; // Already gone.
+        }
+    }
+    eprintln!("insilo: child did not exit after SIGTERM, sending SIGKILL");
+    let _ = kill(nix_pid, Signal::SIGKILL);
 }
 
 // ── Network namespace: nix::fork() directly to avoid deadlock ──────────────────────────
@@ -713,6 +764,7 @@ fn run_with_namespace(
     extra_ro_paths: Vec<PathBuf>,
     ca_file: NamedTempFile,
     zone2_limiter: Option<Arc<Zone2Limiter>>,
+    timeout: Option<std::time::Duration>,
 ) -> anyhow::Result<i32> {
     use nix::unistd::{ForkResult, fork};
 
@@ -845,23 +897,40 @@ fn run_with_namespace(
                 serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
                 // Wait for the child without blocking the async runtime.
-                let status = tokio::task::spawn_blocking(move || {
+                let wait_handle = tokio::task::spawn_blocking(move || {
                     nix::sys::wait::waitpid(child_pid_nix, None)
-                })
-                .await??;
+                });
 
-                let code = match status {
-                    nix::sys::wait::WaitStatus::Exited(_, code) => code,
-                    nix::sys::wait::WaitStatus::Signaled(_, sig, _) => {
-                        warn!(signal = ?sig, "child killed by signal");
-                        1
-                    }
-                    other => {
-                        warn!(status = ?other, "unexpected child wait status");
-                        1
+                let wait_status_to_code = |status| -> i32 {
+                    match status {
+                        nix::sys::wait::WaitStatus::Exited(_, code) => code,
+                        nix::sys::wait::WaitStatus::Signaled(_, sig, _) => {
+                            warn!(signal = ?sig, "child killed by signal");
+                            1
+                        }
+                        other => {
+                            warn!(status = ?other, "unexpected child wait status");
+                            1
+                        }
                     }
                 };
-                Ok::<i32, anyhow::Error>(code)
+
+                if let Some(dur) = timeout {
+                    tokio::select! {
+                        result = wait_handle => {
+                            let status = result??;
+                            Ok::<i32, anyhow::Error>(wait_status_to_code(status))
+                        }
+                        _ = tokio::time::sleep(dur) => {
+                            eprintln!("insilo: --timeout reached, terminating sandbox");
+                            kill_child_graceful(child_pid as u32);
+                            Ok(124)
+                        }
+                    }
+                } else {
+                    let status = wait_handle.await??;
+                    Ok(wait_status_to_code(status))
+                }
             })?;
 
             // Clean up the host-side veth interface.
@@ -1153,5 +1222,24 @@ mod tests {
     fn env_file_line_without_equals_is_error() {
         let content = "NOEQUALSSIGN\n";
         assert!(parse_env_content(content).is_err());
+    }
+
+    // ── --timeout parsing ──────────────────────────────────────────────────
+
+    #[test]
+    fn timeout_parse_valid_durations() {
+        use crate::commands::gate::parse_since;
+        assert_eq!(parse_since("30m"), Some(1800));
+        assert_eq!(parse_since("2h"), Some(7200));
+        assert_eq!(parse_since("90s"), Some(90));
+        assert_eq!(parse_since("1h30m"), Some(5400));
+    }
+
+    #[test]
+    fn timeout_parse_invalid_rejected() {
+        use crate::commands::gate::parse_since;
+        assert_eq!(parse_since(""), None);
+        assert_eq!(parse_since("abc"), None);
+        assert_eq!(parse_since("5x"), None);
     }
 }

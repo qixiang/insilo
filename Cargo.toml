@@ -16,7 +16,7 @@ tempfile    = "3"
 # insilo-sandbox
 landlock    = "0.4"
 seccompiler = "0.4"
-nix         = { version = "0.29", features = ["fs","user","process","sched","net","mman"] }
+nix         = { version = "0.29", features = ["fs","user","process","sched","net","mman","signal"] }
 
 # insilo-proxy
 tokio       = { version = "1", features = ["full"] }
