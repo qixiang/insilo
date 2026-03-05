@@ -17,6 +17,8 @@ pub struct LandlockConfig {
     pub workspace: PathBuf,
     /// Additional read-only paths beyond the defaults.
     pub read_only_paths: Vec<PathBuf>,
+    /// Additional read-write paths beyond the workspace.
+    pub rw_paths: Vec<PathBuf>,
     /// Additional executable paths beyond the defaults.
     pub exec_paths: Vec<PathBuf>,
 }
@@ -26,6 +28,7 @@ impl LandlockConfig {
         Self {
             workspace: workspace.into(),
             read_only_paths: Vec::new(),
+            rw_paths: Vec::new(),
             exec_paths: Vec::new(),
         }
     }
@@ -69,12 +72,18 @@ pub fn apply(cfg: &LandlockConfig) -> Result<(), SandboxError> {
             .map_err(|e| SandboxError::Landlock(e.to_string()))?;
     }
 
-    // Read-write workspace
+    // Read-write workspace + extra rw paths
     let rw_access = AccessFs::from_all(abi);
     let workspace = cfg.workspace.canonicalize().unwrap_or_else(|_| cfg.workspace.clone());
-    if workspace.exists() {
-        let fd =
-            PathFd::new(&workspace).map_err(|e| SandboxError::Landlock(e.to_string()))?;
+
+    let rw_iter = std::iter::once(workspace.as_path())
+        .chain(cfg.rw_paths.iter().map(PathBuf::as_path));
+    for path in rw_iter {
+        if !path.exists() {
+            debug!("landlock: skipping non-existent rw path {:?}", path);
+            continue;
+        }
+        let fd = PathFd::new(path).map_err(|e| SandboxError::Landlock(e.to_string()))?;
         ruleset = ruleset
             .add_rule(PathBeneath::new(fd, rw_access))
             .map_err(|e| SandboxError::Landlock(e.to_string()))?;

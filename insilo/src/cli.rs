@@ -160,6 +160,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH", action = clap::ArgAction::Append)]
     pub read_only: Vec<std::path::PathBuf>,
 
+    /// Grant read-write access to an additional path (added to Landlock
+    /// allowlist).  May be repeated.  Useful for output dirs, caches, etc.
+    #[arg(long = "write", value_name = "PATH", action = clap::ArgAction::Append)]
+    pub extra_rw: Vec<std::path::PathBuf>,
+
     /// Command and arguments to run inside the sandbox
     #[arg(trailing_var_arg = true, required = true)]
     pub cmd: Vec<String>,
@@ -998,6 +1003,36 @@ mod tests {
                     std::path::PathBuf::from("/usr/share/docs"),
                     std::path::PathBuf::from("/opt/reference"),
                 ]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_write_flag() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--write", "/tmp/output",
+            "--write", "/var/cache/myapp",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.extra_rw, vec![
+                    std::path::PathBuf::from("/tmp/output"),
+                    std::path::PathBuf::from("/var/cache/myapp"),
+                ]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_write_default_empty() {
+        let cli = Cli::parse_from(["insilo", "run", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.extra_rw.is_empty());
             }
             _ => panic!("expected Run"),
         }

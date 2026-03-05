@@ -313,6 +313,20 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
+    // Validate --write paths early (before dry-run exit).
+    let extra_rw_resolved: Vec<PathBuf> = args
+        .extra_rw
+        .iter()
+        .map(|p| {
+            let resolved = p.canonicalize().unwrap_or_else(|_| p.clone());
+            if !resolved.exists() {
+                Err(anyhow::anyhow!("--write path {:?} does not exist", p))
+            } else {
+                Ok(resolved)
+            }
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+
     // ── Dry-run: print effective config and exit ───────────────────────────
     if args.dry_run {
         // Mask secret values for display.
@@ -518,12 +532,13 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             vault,
             ca.clone(),
             extra_ro_paths,
+            extra_rw_resolved,
             ca_file,
             zone2_limiter,
             timeout_duration,
         )
     } else {
-        run_default(cmd, workspace, seccomp_enabled, landlock_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, ca_file, zone2_limiter, timeout_duration)
+        run_default(cmd, workspace, seccomp_enabled, landlock_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, extra_rw_resolved, ca_file, zone2_limiter, timeout_duration)
     };
 
     // Print gate session summary after the agent exits.
@@ -727,12 +742,14 @@ fn run_default(
     vault: Arc<SecretVault>,
     ca: Arc<CaConfig>,
     extra_ro_paths: Vec<PathBuf>,
+    extra_rw_paths: Vec<PathBuf>,
     ca_file: NamedTempFile,
     zone2_limiter: Option<Arc<Zone2Limiter>>,
     timeout: Option<std::time::Duration>,
 ) -> anyhow::Result<i32> {
     let mut ll_cfg = LandlockConfig::new(&workspace);
     ll_cfg.read_only_paths.extend(extra_ro_paths);
+    ll_cfg.rw_paths.extend(extra_rw_paths);
 
     // SAFETY: pre_exec runs in the child after fork(), before exec().
     // Single-threaded at this point — safe for Landlock and seccomp.
@@ -836,6 +853,7 @@ fn run_with_namespace(
     vault: Arc<SecretVault>,
     ca: Arc<CaConfig>,
     extra_ro_paths: Vec<PathBuf>,
+    extra_rw_paths: Vec<PathBuf>,
     ca_file: NamedTempFile,
     zone2_limiter: Option<Arc<Zone2Limiter>>,
     timeout: Option<std::time::Duration>,
@@ -903,6 +921,7 @@ fn run_with_namespace(
             if landlock_enabled {
                 let mut ll_cfg = LandlockConfig::new(&workspace);
                 ll_cfg.read_only_paths.extend(extra_ro_paths);
+                ll_cfg.rw_paths.extend(extra_rw_paths);
                 if let Err(e) = landlock_apply(&ll_cfg) {
                     eprintln!("insilo: landlock: {e}");
                     std::process::exit(1);
@@ -1359,6 +1378,7 @@ mod tests {
             secret: vec![],
             extra_env: vec![],
             read_only: vec![ro_dir],
+            extra_rw: vec![],
             cmd: vec!["echo".into()],
         };
         let code = run(args);
@@ -1386,10 +1406,69 @@ mod tests {
             secret: vec![],
             extra_env: vec![],
             read_only: vec![std::path::PathBuf::from("/nonexistent/path/xyz")],
+            extra_rw: vec![],
             cmd: vec!["echo".into()],
         };
         let code = run(args);
         assert_ne!(code, 0, "should fail for nonexistent --read-only path");
+    }
+
+    #[test]
+    fn write_nonexistent_path_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, "[sandbox]\nworkspace = \".\"\n").unwrap();
+        let args = RunArgs {
+            config: Some(cfg_path),
+            workspace: None,
+            allow: vec![],
+            zone2_allow: vec![],
+            no_zone2: false,
+            no_seccomp: false,
+            no_landlock: false,
+            gate: false,
+            quiet: false,
+            timeout: None,
+            dry_run: true,
+            env_file: None,
+            secret: vec![],
+            extra_env: vec![],
+            read_only: vec![],
+            extra_rw: vec![std::path::PathBuf::from("/nonexistent/rw/path")],
+            cmd: vec!["echo".into()],
+        };
+        let code = run(args);
+        assert_ne!(code, 0, "should fail for nonexistent --write path");
+    }
+
+    #[test]
+    fn dry_run_with_write_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, "[sandbox]\nworkspace = \".\"\n").unwrap();
+        let rw_dir = tmp.path().join("output");
+        std::fs::create_dir(&rw_dir).unwrap();
+        let args = RunArgs {
+            config: Some(cfg_path),
+            workspace: None,
+            allow: vec![],
+            zone2_allow: vec![],
+            no_zone2: false,
+            no_seccomp: false,
+            no_landlock: false,
+            gate: false,
+            quiet: false,
+            timeout: None,
+            dry_run: true,
+            env_file: None,
+            secret: vec![],
+            extra_env: vec![],
+            read_only: vec![],
+            extra_rw: vec![rw_dir],
+            cmd: vec!["echo".into()],
+        };
+        let code = run(args);
+        assert_eq!(code, 0);
     }
 
     #[test]
@@ -1419,6 +1498,7 @@ mod tests {
             secret: vec![],
             extra_env: vec![],
             read_only: vec![],
+            extra_rw: vec![],
             cmd: vec!["echo".into()],
         };
         let code = run(args);
@@ -1447,6 +1527,7 @@ mod tests {
             secret: vec!["KEY=secret_value_12345".into()],
             extra_env: vec![],
             read_only: vec![],
+            extra_rw: vec![],
             cmd: vec!["echo".into(), "hello".into()],
         };
         let code = run(args);
