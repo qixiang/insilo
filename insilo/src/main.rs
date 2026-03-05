@@ -22,6 +22,7 @@ fn main() {
         Command::Run(args) => commands::run::run(args),
         Command::Init(args) => commands::init::init(args.output, args.force),
         Command::Config(args) => commands::config::config(args.subcommand),
+        Command::Log(args) => commands::log::log(args),
         Command::Gate(args) => commands::gate::gate(args),
         Command::Proxy(args) => commands::proxy::proxy(args),
         Command::Doctor(args) => commands::doctor::doctor(args.config.as_ref()),

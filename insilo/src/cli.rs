@@ -19,6 +19,8 @@ pub enum Command {
     Init(InitArgs),
     /// Show or validate configuration
     Config(ConfigArgs),
+    /// Unified log view (merges proxy + gate logs chronologically)
+    Log(LogArgs),
     /// Gate management (audit log, etc.)
     Gate(GateArgs),
     /// Proxy access log management
@@ -31,6 +33,37 @@ pub enum Command {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+}
+
+#[derive(clap::Args, Debug)]
+pub struct LogArgs {
+    /// Workspace directory containing log files (default: .)
+    #[arg(short, long, value_name = "DIR", default_value = ".")]
+    pub workspace: std::path::PathBuf,
+
+    /// Show only the last N entries
+    #[arg(short = 'n', long, value_name = "N")]
+    pub last: Option<usize>,
+
+    /// Show only entries from the last DURATION (e.g. 5m, 1h, 90s)
+    #[arg(long, value_name = "DURATION")]
+    pub since: Option<String>,
+
+    /// Filter by source: proxy or gate
+    #[arg(long, value_name = "proxy|gate")]
+    pub source: Option<String>,
+
+    /// Follow new entries as they are appended (like tail -f)
+    #[arg(short, long)]
+    pub follow: bool,
+
+    /// Output raw JSONL instead of pretty-printing
+    #[arg(long)]
+    pub json: bool,
+
+    /// Print only the count of matching entries
+    #[arg(long, short = 'c')]
+    pub count: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -270,6 +303,42 @@ pub enum ProxySubcommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_log_defaults() {
+        let cli = Cli::parse_from(["insilo", "log"]);
+        match cli.command {
+            Command::Log(args) => {
+                assert_eq!(args.workspace, std::path::PathBuf::from("."));
+                assert!(args.last.is_none());
+                assert!(args.since.is_none());
+                assert!(args.source.is_none());
+                assert!(!args.follow);
+                assert!(!args.json);
+                assert!(!args.count);
+            }
+            _ => panic!("expected Log"),
+        }
+    }
+
+    #[test]
+    fn parse_log_with_options() {
+        let cli = Cli::parse_from([
+            "insilo", "log", "--workspace", "/tmp/ws", "--last", "10",
+            "--source", "proxy", "--since", "5m", "--json", "--count",
+        ]);
+        match cli.command {
+            Command::Log(args) => {
+                assert_eq!(args.workspace, std::path::PathBuf::from("/tmp/ws"));
+                assert_eq!(args.last, Some(10));
+                assert_eq!(args.source.as_deref(), Some("proxy"));
+                assert_eq!(args.since.as_deref(), Some("5m"));
+                assert!(args.json);
+                assert!(args.count);
+            }
+            _ => panic!("expected Log"),
+        }
+    }
 
     #[test]
     fn parse_run_subcommand() {
