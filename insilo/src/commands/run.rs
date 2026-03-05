@@ -258,6 +258,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             cfg.network.allow_hosts.push(host.clone());
         }
     }
+    for domain in &args.zone2_allow {
+        if !cfg.network.zone2_allow_domains.contains(domain) {
+            cfg.network.zone2_allow_domains.push(domain.clone());
+        }
+    }
     if args.no_zone2 {
         cfg.network.zone2_enabled = false;
     }
@@ -1301,6 +1306,29 @@ mod tests {
     }
 
     #[test]
+    fn dry_run_zone2_allow_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, "[sandbox]\nworkspace = \".\"\n[network]\nzone2_enabled = true\nallow_hosts = []\nzone2_allow_domains = [\"pypi.org\"]\n").unwrap();
+        let args = RunArgs {
+            config: Some(cfg_path),
+            workspace: None,
+            allow: vec![],
+            zone2_allow: vec!["docs.python.org".into()],
+            no_zone2: false,
+            gate: false,
+            quiet: false,
+            timeout: None,
+            dry_run: true,
+            env_file: None,
+            secret: vec![],
+            cmd: vec!["echo".into()],
+        };
+        let code = run(args);
+        assert_eq!(code, 0);
+    }
+
+    #[test]
     fn dry_run_returns_zero() {
         // Write a minimal config to a temp file.
         let tmp = tempfile::tempdir().unwrap();
@@ -1310,6 +1338,7 @@ mod tests {
             config: Some(cfg_path),
             workspace: None,
             allow: vec!["api.anthropic.com".into()],
+            zone2_allow: vec![],
             no_zone2: false,
             gate: false,
             quiet: false,

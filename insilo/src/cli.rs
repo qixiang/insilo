@@ -55,6 +55,12 @@ pub struct RunArgs {
     #[arg(long, value_name = "HOST", action = clap::ArgAction::Append)]
     pub allow: Vec<String>,
 
+    /// Restrict Zone 2 to specific domains (exact or subdomain match).
+    /// May be repeated.  Appends to network.zone2_allow_domains from the
+    /// config file.  Unlisted public hosts are blocked.
+    #[arg(long, value_name = "DOMAIN", action = clap::ArgAction::Append)]
+    pub zone2_allow: Vec<String>,
+
     /// Disable Zone 2 (public web GET/HEAD) traffic for this session
     #[arg(long)]
     pub no_zone2: bool,
@@ -346,6 +352,22 @@ mod tests {
             Command::Run(args) => {
                 assert_eq!(args.allow, vec!["api.anthropic.com", "api.openai.com"]);
                 assert!(args.no_zone2);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_with_zone2_allow() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--zone2-allow", "pypi.org",
+            "--zone2-allow", "docs.python.org",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.zone2_allow, vec!["pypi.org", "docs.python.org"]);
             }
             _ => panic!("expected Run"),
         }
