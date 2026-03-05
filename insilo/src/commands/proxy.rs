@@ -85,6 +85,17 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         }
     }
 
+    // Block reason breakdown.
+    let mut reason_counts: HashMap<String, usize> = HashMap::new();
+    for e in &entries {
+        if e["blocked"].as_bool() == Some(true) {
+            let reason = e["reason"].as_str().unwrap_or("unknown").to_string();
+            *reason_counts.entry(reason).or_default() += 1;
+        }
+    }
+    let mut reason_vec: Vec<(String, usize)> = reason_counts.into_iter().collect();
+    reason_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+
     // Response time stats (all entries that have duration_ms).
     let mut durations: Vec<u64> = entries.iter().filter_map(|e| e["duration_ms"].as_u64()).collect();
     durations.sort_unstable();
@@ -123,12 +134,17 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             .iter()
             .map(|(m, c)| serde_json::json!({"method": m, "count": c}))
             .collect();
+        let block_reasons: serde_json::Value = reason_vec
+            .iter()
+            .map(|(r, c)| serde_json::json!({"reason": r, "count": c}))
+            .collect();
         let mut obj = serde_json::json!({
             "total": total,
             "zone1": zone1,
             "zone2": zone2,
             "zone3": zone3,
             "blocked": blocked,
+            "block_reasons": block_reasons,
             "total_bytes": total_bytes,
             "status": {"2xx": s2xx, "3xx": s3xx, "4xx": s4xx, "5xx": s5xx, "other": sother},
             "methods": methods,
@@ -167,6 +183,11 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     let _ = writeln!(out, "  {c}Zone 2{rst} (public web):    {zone2:>4}  {dim}({:.1}%){rst}", pct(zone2));
     let _ = writeln!(out, "  {r}Zone 3{rst} (internal IPs):  {zone3:>4}  {dim}({:.1}%){rst}", pct(zone3));
     let _ = writeln!(out, "  {r}Blocked{rst}:                {blocked:>4}  {dim}({:.1}%){rst}", pct(blocked));
+    if !reason_vec.is_empty() {
+        for (reason, count) in &reason_vec {
+            let _ = writeln!(out, "    {dim}{reason:<20}{rst} {count:>4}");
+        }
+    }
     let _ = writeln!(out, "  Total bytes:            {}", fmt_bytes(total_bytes));
     let _ = writeln!(out);
 
@@ -498,7 +519,8 @@ fn print_entry(entry: &serde_json::Value, color: bool) {
     let zone_tag = format!("{zone_open}[Z{zone}]{zone_close}");
 
     if blocked {
-        let label = if color { "\x1b[31mBLOCKED\x1b[0m" } else { "BLOCKED" };
+        let reason = entry["reason"].as_str().unwrap_or("blocked");
+        let label = if color { format!("\x1b[31m{reason}\x1b[0m") } else { reason.to_string() };
         println!("{ts_str}  {zone_tag}  {method:<6}  {host}  {path}  {label}  {duration_ms}ms");
     } else {
         let status = entry["status"].as_u64().unwrap_or(0);
@@ -545,7 +567,7 @@ mod tests {
     }
 
     const REQ: &str = r#"{"ts":1709251200,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1/messages","status":200,"bytes":512,"duration_ms":234}"#;
-    const BLK: &str = r#"{"ts":1709251201,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}"#;
+    const BLK: &str = r#"{"ts":1709251201,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}"#;
     const Z2: &str  = r#"{"ts":1709251202,"zone":2,"method":"GET","host":"example.com","path":"/","status":200,"bytes":1024,"duration_ms":88}"#;
 
     #[test]
@@ -698,7 +720,7 @@ mod tests {
     #[test]
     fn passes_filter_status_blocked_entry_no_status() {
         // Blocked entries lack a "status" field; should not match numeric filter.
-        let blk = r#"{"ts":1,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}"#;
+        let blk = r#"{"ts":1,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}"#;
         assert!(!passes_filter(blk, None, false, None, None, None, Some("200"), None));
         // But no filter passes everything.
         assert!(passes_filter(blk, None, false, None, None, None, None, None));
@@ -738,7 +760,7 @@ mod tests {
             r#"{"ts":2,"zone":1,"method":"POST","host":"api.a.com","path":"/","status":201,"bytes":50,"duration_ms":5}"#,
             r#"{"ts":3,"zone":2,"method":"GET","host":"pub.com","path":"/","status":404,"bytes":0,"duration_ms":2}"#,
             r#"{"ts":4,"zone":2,"method":"GET","host":"pub.com","path":"/err","status":500,"bytes":0,"duration_ms":1}"#,
-            r#"{"ts":5,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}"#,
+            r#"{"ts":5,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}"#,
         ];
         let dir = write_log(entries);
         assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
@@ -748,8 +770,8 @@ mod tests {
     fn stats_status_section_skipped_when_all_blocked() {
         // If every entry is blocked, responded == 0 and the section should be skipped.
         let entries = &[
-            r#"{"ts":1,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}"#,
-            r#"{"ts":2,"zone":3,"method":"GET","host":"192.168.1.1","path":"/","blocked":true,"duration_ms":1}"#,
+            r#"{"ts":1,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}"#,
+            r#"{"ts":2,"zone":3,"method":"GET","host":"192.168.1.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}"#,
         ];
         let dir = write_log(entries);
         // Should still return 0 (not crash).
@@ -796,6 +818,18 @@ mod tests {
     fn stats_json_returns_zero() {
         let dir = write_log(&[REQ, BLK, Z2]);
         assert_eq!(cmd_stats(dir.path().to_path_buf(), None, true), 0);
+    }
+
+    #[test]
+    fn stats_block_reasons_in_text_output() {
+        let entries = &[
+            r#"{"ts":1,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}"#,
+            r#"{"ts":2,"zone":2,"method":"POST","host":"pub.com","path":"/","blocked":true,"reason":"method_not_allowed","duration_ms":1}"#,
+            r#"{"ts":3,"zone":2,"method":"GET","host":"pub.com","path":"/","blocked":true,"reason":"rate_limited","duration_ms":1}"#,
+            r#"{"ts":4,"zone":1,"method":"GET","host":"api.a.com","path":"/admin","blocked":true,"reason":"path_not_allowed","duration_ms":1}"#,
+        ];
+        let dir = write_log(entries);
+        assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
     }
 
     #[test]
