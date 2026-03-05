@@ -89,6 +89,28 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         });
     }
 
+    // ── sandbox.read_only_paths / rw_paths ─────────────────────────────────────
+
+    for (i, p) in cfg.sandbox.read_only_paths.iter().enumerate() {
+        if !p.exists() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "sandbox.read_only_paths[{i}] {:?} does not exist",
+                    p
+                ),
+            });
+        }
+    }
+    for (i, p) in cfg.sandbox.rw_paths.iter().enumerate() {
+        if !p.exists() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!("sandbox.rw_paths[{i}] {:?} does not exist", p),
+            });
+        }
+    }
+
     // Validate timeout duration string.
     if let Some(ref t) = cfg.sandbox.timeout {
         if crate::commands::gate::parse_since(t).is_none() {
@@ -361,6 +383,35 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].severity, Severity::Error);
         assert!(issues[0].message.contains("not a directory"));
+    }
+
+    #[test]
+    fn nonexistent_read_only_path_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.read_only_paths = vec![PathBuf::from("/nonexistent/ro/path/xyz")];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("read_only_paths")));
+    }
+
+    #[test]
+    fn nonexistent_rw_path_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.rw_paths = vec![PathBuf::from("/nonexistent/rw/path/xyz")];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("rw_paths")));
+    }
+
+    #[test]
+    fn existing_paths_produce_no_issues() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ro = tmp.path().join("ro");
+        let rw = tmp.path().join("rw");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::create_dir(&rw).unwrap();
+        let mut cfg = base_cfg();
+        cfg.sandbox.read_only_paths = vec![ro];
+        cfg.sandbox.rw_paths = vec![rw];
+        assert!(collect_issues(&cfg).is_empty());
     }
 
     #[test]

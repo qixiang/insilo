@@ -627,6 +627,16 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
     let _ = writeln!(err, "{bold}insilo sandbox{rst}  {dim}proxy :{proxy_port}  dns :{dns_port}{rst}");
     let _ = writeln!(err, "  workspace  {}", ws.display());
 
+    // Extra Landlock paths (from config + CLI).
+    if !cfg.sandbox.read_only_paths.is_empty() {
+        let paths: Vec<String> = cfg.sandbox.read_only_paths.iter().map(|p| p.display().to_string()).collect();
+        let _ = writeln!(err, "  {dim}read-only  {}{rst}", paths.join(", "));
+    }
+    if !cfg.sandbox.rw_paths.is_empty() {
+        let paths: Vec<String> = cfg.sandbox.rw_paths.iter().map(|p| p.display().to_string()).collect();
+        let _ = writeln!(err, "  {dim}read-write {}{rst}", paths.join(", "));
+    }
+
     // Zone 1 — compact host list (truncate at 3).
     if cfg.network.allow_hosts.is_empty() {
         let _ = writeln!(err, "  {cyn}zone 1{rst}     {dim}(no hosts — all external APIs blocked){rst}");
