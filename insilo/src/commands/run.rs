@@ -268,6 +268,12 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             cfg.network.blocked_hosts.push(host.clone());
         }
     }
+    if let Some(n) = args.zone2_max_requests {
+        cfg.network.zone2_max_requests = Some(n);
+    }
+    if let Some(n) = args.zone2_max_bytes {
+        cfg.network.zone2_max_bytes = Some(n);
+    }
     if args.no_zone2 {
         cfg.network.zone2_enabled = false;
     }
@@ -1388,6 +1394,8 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec![],
+            zone2_max_requests: None,
+            zone2_max_bytes: None,
             deny: vec![],
             no_zone2: false,
             no_seccomp: false,
@@ -1417,6 +1425,8 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec![],
+            zone2_max_requests: None,
+            zone2_max_bytes: None,
             deny: vec![],
             no_zone2: false,
             no_seccomp: false,
@@ -1446,6 +1456,8 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec![],
+            zone2_max_requests: None,
+            zone2_max_bytes: None,
             deny: vec![],
             no_zone2: false,
             no_seccomp: false,
@@ -1477,6 +1489,8 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec![],
+            zone2_max_requests: None,
+            zone2_max_bytes: None,
             deny: vec![],
             no_zone2: false,
             no_seccomp: false,
@@ -1512,6 +1526,8 @@ mod tests {
             workspace: None,
             allow: vec![],
             zone2_allow: vec!["docs.python.org".into()],
+            zone2_max_requests: None,
+            zone2_max_bytes: None,
             deny: vec![],
             no_zone2: false,
             no_seccomp: false,
@@ -1542,6 +1558,8 @@ mod tests {
             workspace: None,
             allow: vec!["api.anthropic.com".into()],
             zone2_allow: vec![],
+            zone2_max_requests: None,
+            zone2_max_bytes: None,
             deny: vec![],
             no_zone2: false,
             no_seccomp: false,

@@ -112,6 +112,16 @@ pub struct RunArgs {
     #[arg(long, value_name = "DOMAIN", action = clap::ArgAction::Append)]
     pub zone2_allow: Vec<String>,
 
+    /// Max number of Zone 2 HTTP requests per session.  Overrides
+    /// network.zone2_max_requests from the config file.
+    #[arg(long, value_name = "N")]
+    pub zone2_max_requests: Option<u64>,
+
+    /// Max cumulative Zone 2 response bytes per session.  Overrides
+    /// network.zone2_max_bytes from the config file.
+    #[arg(long, value_name = "BYTES")]
+    pub zone2_max_bytes: Option<u64>,
+
     /// Disable Zone 2 (public web GET/HEAD) traffic for this session
     #[arg(long)]
     pub no_zone2: bool,
@@ -1124,6 +1134,42 @@ mod tests {
                 assert_eq!(shell, clap_complete::Shell::Zsh);
             }
             _ => panic!("expected Completions"),
+        }
+    }
+
+    #[test]
+    fn parse_run_zone2_max_requests() {
+        let cli = Cli::parse_from(["insilo", "run", "--zone2-max-requests", "100", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.zone2_max_requests, Some(100));
+                assert!(args.zone2_max_bytes.is_none());
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_zone2_max_bytes() {
+        let cli = Cli::parse_from(["insilo", "run", "--zone2-max-bytes", "52428800", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.zone2_max_bytes, Some(52428800));
+                assert!(args.zone2_max_requests.is_none());
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_zone2_limits_default_none() {
+        let cli = Cli::parse_from(["insilo", "run", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.zone2_max_requests.is_none());
+                assert!(args.zone2_max_bytes.is_none());
+            }
+            _ => panic!("expected Run"),
         }
     }
 }
