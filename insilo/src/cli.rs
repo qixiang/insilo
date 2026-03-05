@@ -53,6 +53,11 @@ pub struct RunArgs {
     #[arg(long)]
     pub no_zone2: bool,
 
+    /// Enable the MCP gate for this session (writes .mcp.json to workspace;
+    /// requires insilo-gate on PATH or alongside the insilo binary)
+    #[arg(long)]
+    pub gate: bool,
+
     /// Inject a secret: KEY=VALUE.  The real value is never passed to the
     /// agent; the proxy substitutes it for Zone 1 requests only.  May be
     /// repeated.  CLI secrets override same-named keys in the config file.
@@ -247,7 +252,20 @@ mod tests {
                 assert!(args.secret.is_empty());
                 assert!(args.allow.is_empty());
                 assert!(!args.no_zone2);
+                assert!(!args.gate);
                 assert!(args.workspace.is_none());
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_with_gate_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--gate", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.gate);
+                assert_eq!(args.cmd, vec!["claude"]);
             }
             _ => panic!("expected Run"),
         }

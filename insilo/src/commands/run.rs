@@ -261,6 +261,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     if args.no_zone2 {
         cfg.network.zone2_enabled = false;
     }
+    if args.gate {
+        cfg.gate.enabled = true;
+    }
     for kv in &args.secret {
         let (key, val) = kv.split_once('=').ok_or_else(|| {
             anyhow::anyhow!("--secret {:?} must be KEY=VALUE", kv)
