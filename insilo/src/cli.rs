@@ -107,6 +107,10 @@ pub enum GateSubcommand {
         /// Filter entries whose action contains this substring
         #[arg(short, long, value_name = "PATTERN")]
         action: Option<String>,
+
+        /// Show only entries from the last DURATION (e.g. 5m, 1h, 90s)
+        #[arg(long, value_name = "DURATION")]
+        since: Option<String>,
     },
 
     /// Print a summary of gate decisions (counts, top actions, time span)
@@ -154,6 +158,10 @@ pub enum ProxySubcommand {
         /// Filter entries by HTTP method (GET, POST, …)
         #[arg(short, long, value_name = "METHOD")]
         method: Option<String>,
+
+        /// Show only entries from the last DURATION (e.g. 5m, 1h, 90s)
+        #[arg(long, value_name = "DURATION")]
+        since: Option<String>,
 
         /// Follow new entries as they are appended (like tail -f)
         #[arg(short, long)]
@@ -263,12 +271,13 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "gate", "log"]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Log { workspace, last, follow, decision, action } => {
+                GateSubcommand::Log { workspace, last, follow, decision, action, since } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(!follow);
                     assert!(decision.is_none());
                     assert!(action.is_none());
+                    assert!(since.is_none());
                 }
                 _ => panic!("expected Log"),
             },
@@ -312,6 +321,34 @@ mod tests {
     }
 
     #[test]
+    fn parse_gate_log_since() {
+        let cli = Cli::parse_from(["insilo", "gate", "log", "--since", "5m"]);
+        match cli.command {
+            Command::Gate(a) => match a.subcommand {
+                GateSubcommand::Log { since, .. } => {
+                    assert_eq!(since.as_deref(), Some("5m"));
+                }
+                _ => panic!("expected Log"),
+            },
+            _ => panic!("expected Gate"),
+        }
+    }
+
+    #[test]
+    fn parse_proxy_log_since() {
+        let cli = Cli::parse_from(["insilo", "proxy", "log", "--since", "1h"]);
+        match cli.command {
+            Command::Proxy(a) => match a.subcommand {
+                ProxySubcommand::Log { since, .. } => {
+                    assert_eq!(since.as_deref(), Some("1h"));
+                }
+                _ => panic!("expected Log"),
+            },
+            _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
     fn parse_gate_stats() {
         let cli = Cli::parse_from(["insilo", "gate", "stats"]);
         match cli.command {
@@ -330,7 +367,7 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "log"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, follow } => {
+                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, since, follow } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(zone.is_none());
@@ -338,6 +375,7 @@ mod tests {
                     assert!(host.is_none());
                     assert!(path.is_none());
                     assert!(method.is_none());
+                    assert!(since.is_none());
                     assert!(!follow);
                 }
                 other => panic!("expected Log, got {other:?}"),

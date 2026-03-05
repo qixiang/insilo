@@ -12,8 +12,9 @@ use crate::cli::{GateArgs, GateSubcommand};
 
 pub fn gate(args: GateArgs) -> i32 {
     match args.subcommand {
-        GateSubcommand::Log { workspace, last, follow, decision, action } => {
-            cmd_log(workspace, last, follow, decision, action)
+        GateSubcommand::Log { workspace, last, follow, decision, action, since } => {
+            let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
+            cmd_log(workspace, last, follow, decision, action, since_threshold)
         }
         GateSubcommand::Stats { workspace } => cmd_stats(workspace),
     }
@@ -27,6 +28,7 @@ fn cmd_log(
     follow: bool,
     decision: Option<String>,
     action: Option<String>,
+    since_threshold: Option<u64>,
 ) -> i32 {
     let log_path = workspace
         .canonicalize()
@@ -60,7 +62,7 @@ fn cmd_log(
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     for line in &lines[start..] {
-        if passes_filter(line, decision.as_deref(), action.as_deref()) {
+        if passes_filter(line, decision.as_deref(), action.as_deref(), since_threshold) {
             print_entry(&mut out, line, color);
         }
     }
@@ -92,7 +94,7 @@ fn cmd_log(
         let stdout = std::io::stdout();
         let mut out = std::io::BufWriter::new(stdout.lock());
         for line in buf.lines().filter(|l| !l.trim().is_empty()) {
-            if passes_filter(line, decision.as_deref(), action.as_deref()) {
+            if passes_filter(line, decision.as_deref(), action.as_deref(), since_threshold) {
                 print_entry(&mut out, line, color);
             }
         }
@@ -100,9 +102,14 @@ fn cmd_log(
     }
 }
 
-/// Return true if `line` (a JSONL entry) passes the optional filters.
-fn passes_filter(line: &str, decision: Option<&str>, action: Option<&str>) -> bool {
-    if decision.is_none() && action.is_none() {
+/// Return true if `line` (a JSONL entry) passes all active filters.
+fn passes_filter(
+    line: &str,
+    decision: Option<&str>,
+    action: Option<&str>,
+    since_threshold: Option<u64>,
+) -> bool {
+    if decision.is_none() && action.is_none() && since_threshold.is_none() {
         return true;
     }
     let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -118,7 +125,66 @@ fn passes_filter(line: &str, decision: Option<&str>, action: Option<&str>) -> bo
             return false;
         }
     }
+    if let Some(threshold) = since_threshold {
+        if val["ts"].as_u64().unwrap_or(0) < threshold {
+            return false;
+        }
+    }
     true
+}
+
+/// Parse a human duration string ("5m", "1h30m", "90s", "3600") into seconds.
+///
+/// Accepted units: `h` (hours), `m` (minutes), `s` (seconds).
+/// A bare integer is treated as seconds.
+pub(super) fn parse_since(s: &str) -> Option<u64> {
+    if s.is_empty() {
+        return None;
+    }
+    // Pure integer → seconds.
+    if let Ok(n) = s.parse::<u64>() {
+        return Some(n);
+    }
+    let mut total: u64 = 0;
+    let mut num = String::new();
+    let mut matched = false;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+        } else {
+            if num.is_empty() {
+                return None;
+            }
+            let n: u64 = num.parse().ok()?;
+            num.clear();
+            total += match c {
+                'h' | 'H' => n * 3600,
+                'm' | 'M' => n * 60,
+                's' | 'S' => n,
+                _ => return None,
+            };
+            matched = true;
+        }
+    }
+    if !num.is_empty() || !matched {
+        return None; // trailing digits with no unit, or no unit chars found
+    }
+    Some(total)
+}
+
+/// Convert a `--since` duration string to an absolute Unix timestamp threshold.
+///
+/// Returns `None` if the string is unparseable (a warning is printed to stderr).
+fn parse_since_threshold(s: &str) -> Option<u64> {
+    let ago_secs = parse_since(s).or_else(|| {
+        eprintln!("insilo: invalid --since value {:?} — expected e.g. 5m, 1h, 90s", s);
+        None
+    })?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    Some(now.saturating_sub(ago_secs))
 }
 
 // ── gate stats ────────────────────────────────────────────────────────────────
@@ -455,36 +521,71 @@ mod tests {
 
     #[test]
     fn passes_filter_no_filter() {
-        assert!(passes_filter(r#"{"decision":"approved","action":"bash"}"#, None, None));
+        assert!(passes_filter(r#"{"decision":"approved","action":"bash"}"#, None, None, None));
     }
 
     #[test]
     fn passes_filter_decision_match() {
         let line = r#"{"decision":"denied","action":"bash"}"#;
-        assert!(passes_filter(line, Some("denied"), None));
-        assert!(!passes_filter(line, Some("approved"), None));
+        assert!(passes_filter(line, Some("denied"), None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None));
     }
 
     #[test]
     fn passes_filter_action_substring() {
         let line = r#"{"decision":"approved","action":"file_delete"}"#;
-        assert!(passes_filter(line, None, Some("file")));
-        assert!(passes_filter(line, None, Some("delete")));
-        assert!(!passes_filter(line, None, Some("bash")));
+        assert!(passes_filter(line, None, Some("file"), None));
+        assert!(passes_filter(line, None, Some("delete"), None));
+        assert!(!passes_filter(line, None, Some("bash"), None));
     }
 
     #[test]
     fn passes_filter_both() {
         let line = r#"{"decision":"approved","action":"bash"}"#;
-        assert!(passes_filter(line, Some("approved"), Some("bash")));
-        assert!(!passes_filter(line, Some("denied"), Some("bash")));
-        assert!(!passes_filter(line, Some("approved"), Some("http")));
+        assert!(passes_filter(line, Some("approved"), Some("bash"), None));
+        assert!(!passes_filter(line, Some("denied"), Some("bash"), None));
+        assert!(!passes_filter(line, Some("approved"), Some("http"), None));
+    }
+
+    #[test]
+    fn passes_filter_since() {
+        let line_old = r#"{"ts":1000,"decision":"approved","action":"bash","wait_ms":0}"#;
+        let line_new = r#"{"ts":9999999999,"decision":"approved","action":"bash","wait_ms":0}"#;
+        // threshold=5000: old entry (ts=1000) is filtered out, new (ts=huge) passes.
+        assert!(!passes_filter(line_old, None, None, Some(5000)));
+        assert!(passes_filter(line_new, None, None, Some(5000)));
+        // No threshold: both pass.
+        assert!(passes_filter(line_old, None, None, None));
+    }
+
+    #[test]
+    fn parse_since_seconds() {
+        assert_eq!(parse_since("0"), Some(0));
+        assert_eq!(parse_since("60"), Some(60));
+        assert_eq!(parse_since("3600"), Some(3600));
+    }
+
+    #[test]
+    fn parse_since_units() {
+        assert_eq!(parse_since("5s"), Some(5));
+        assert_eq!(parse_since("3m"), Some(180));
+        assert_eq!(parse_since("2h"), Some(7200));
+        assert_eq!(parse_since("1h30m"), Some(5400));
+        assert_eq!(parse_since("1h5m10s"), Some(3910));
+    }
+
+    #[test]
+    fn parse_since_invalid() {
+        assert_eq!(parse_since(""), None);
+        assert_eq!(parse_since("5x"), None);
+        assert_eq!(parse_since("abc"), None);
+        assert_eq!(parse_since("5m30"), None); // trailing digits no unit
     }
 
     #[test]
     fn gate_log_missing_file_returns_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None);
         assert_ne!(result, 0);
     }
 
@@ -502,7 +603,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None);
+        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None);
         assert_eq!(result, 0);
     }
 
@@ -518,7 +619,7 @@ mod tests {
             content.push('\n');
         }
         std::fs::write(&log_path, &content).unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false, None, None);
+        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false, None, None, None);
         assert_eq!(result, 0);
     }
 
@@ -562,8 +663,8 @@ mod tests {
         // auto_deny entries have decision="denied" and auto_deny=true.
         // They should be visible under --decision denied.
         let line = r#"{"ts":1,"action":"file_delete","details":"/x","decision":"denied","wait_ms":0,"auto_deny":true}"#;
-        assert!(passes_filter(line, Some("denied"), None));
-        assert!(!passes_filter(line, Some("approved"), None));
+        assert!(passes_filter(line, Some("denied"), None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None));
     }
 
     #[test]
@@ -581,7 +682,7 @@ mod tests {
     fn print_entry_tui_exited_is_denied_filter() {
         // tui_exited entries have decision="denied" and should appear under --decision denied.
         let line = r#"{"ts":1,"action":"bash","details":"ls","decision":"denied","wait_ms":0,"tui_exited":true}"#;
-        assert!(passes_filter(line, Some("denied"), None));
-        assert!(!passes_filter(line, Some("approved"), None));
+        assert!(passes_filter(line, Some("denied"), None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None));
     }
 }
