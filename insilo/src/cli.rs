@@ -27,12 +27,25 @@ pub enum Command {
     Proxy(ProxyArgs),
     /// Check system requirements (kernel, capabilities, required binaries)
     Doctor(DoctorArgs),
+    /// Remove runtime files (logs, .mcp.json) from a workspace
+    Clean(CleanArgs),
     /// Generate shell completions and print to stdout
     Completions {
         /// Shell to generate completions for
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
+}
+
+#[derive(clap::Args, Debug)]
+pub struct CleanArgs {
+    /// Workspace directory to clean (default: .)
+    #[arg(short, long, value_name = "DIR", default_value = ".")]
+    pub workspace: std::path::PathBuf,
+
+    /// Show what would be removed without actually deleting
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -963,6 +976,30 @@ mod tests {
                 assert!(args.timeout.is_none());
             }
             _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_clean_defaults() {
+        let cli = Cli::parse_from(["insilo", "clean"]);
+        match cli.command {
+            Command::Clean(args) => {
+                assert_eq!(args.workspace, std::path::PathBuf::from("."));
+                assert!(!args.dry_run);
+            }
+            _ => panic!("expected Clean"),
+        }
+    }
+
+    #[test]
+    fn parse_clean_with_options() {
+        let cli = Cli::parse_from(["insilo", "clean", "--workspace", "/tmp/ws", "--dry-run"]);
+        match cli.command {
+            Command::Clean(args) => {
+                assert_eq!(args.workspace, std::path::PathBuf::from("/tmp/ws"));
+                assert!(args.dry_run);
+            }
+            _ => panic!("expected Clean"),
         }
     }
 
