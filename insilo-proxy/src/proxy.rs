@@ -142,7 +142,7 @@ async fn serve_request(
     if zone == Zone::Zone3 {
         warn!(host, "Zone3 request blocked");
         if let Some(log) = &state.access_log {
-            log.write_blocked(zone, &method, &host, &path, started);
+            log.write_blocked(zone, &method, &host, &path, "zone3_blocked", started);
         }
         return Ok(error_response(StatusCode::FORBIDDEN, "Blocked: internal/private address"));
     }
@@ -153,7 +153,7 @@ async fn serve_request(
         if !state.classifier.is_zone1_path_allowed(&host, check_path) {
             warn!(host, path = check_path, "Zone1 path not in allowlist, blocking");
             if let Some(log) = &state.access_log {
-                log.write_blocked(zone, &method, &host, check_path, started);
+                log.write_blocked(zone, &method, &host, check_path, "path_not_allowed", started);
             }
             return Ok(error_response(StatusCode::FORBIDDEN, "Zone 1: path not in allowlist"));
         }
@@ -166,7 +166,7 @@ async fn serve_request(
         if zone == Zone::Zone2 && req.method() != Method::GET && req.method() != Method::HEAD {
             warn!(host, method = %req.method(), "Zone2 non-GET/HEAD blocked");
             if let Some(log) = &state.access_log {
-                log.write_blocked(zone, &method, &host, &path, started);
+                log.write_blocked(zone, &method, &host, &path, "method_not_allowed", started);
             }
             return Ok(error_response(
                 StatusCode::METHOD_NOT_ALLOWED,
@@ -180,7 +180,7 @@ async fn serve_request(
                 if let Err(reason) = limiter.check_and_record_request() {
                     warn!(host, reason, "Zone2 rate limited");
                     if let Some(log) = &state.access_log {
-                        log.write_blocked(zone, &method, &host, &path, started);
+                        log.write_blocked(zone, &method, &host, &path, "rate_limited", started);
                     }
                     return Ok(error_response(StatusCode::TOO_MANY_REQUESTS, "Zone 2 limit reached"));
                 }
@@ -351,7 +351,7 @@ async fn run_mitm(
                     "MITM Zone2 non-GET/HEAD blocked"
                 );
                 if let Some(log) = &access_log {
-                    log.write_blocked(zone, req.method().as_str(), &domain, "/", started);
+                    log.write_blocked(zone, req.method().as_str(), &domain, "/", "method_not_allowed", started);
                 }
                 return Ok::<Response<BoxBody>, ProxyError>(error_response(
                     StatusCode::METHOD_NOT_ALLOWED,
@@ -365,7 +365,7 @@ async fn run_mitm(
                     if let Err(reason) = limiter.check_and_record_request() {
                         warn!(host = domain, reason, "MITM Zone2 rate limited");
                         if let Some(log) = &access_log {
-                            log.write_blocked(zone, req.method().as_str(), &domain, "/", started);
+                            log.write_blocked(zone, req.method().as_str(), &domain, "/", "rate_limited", started);
                         }
                         return Ok::<Response<BoxBody>, ProxyError>(error_response(
                             StatusCode::TOO_MANY_REQUESTS,
@@ -382,7 +382,7 @@ async fn run_mitm(
                 if !classifier.is_zone1_path_allowed(&domain, check_path) {
                     warn!(host = domain, path = check_path, "MITM Zone1 path not in allowlist, blocking");
                     if let Some(log) = &access_log {
-                        log.write_blocked(zone, req.method().as_str(), &domain, check_path, started);
+                        log.write_blocked(zone, req.method().as_str(), &domain, check_path, "path_not_allowed", started);
                     }
                     return Ok::<Response<BoxBody>, ProxyError>(error_response(
                         StatusCode::FORBIDDEN,

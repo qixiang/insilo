@@ -75,6 +75,7 @@ impl AccessLog {
         method: &str,
         host: &str,
         path: &str,
+        reason: &str,
         started: Instant,
     ) {
         self.write(&json!({
@@ -84,6 +85,7 @@ impl AccessLog {
             "host": host,
             "path": path,
             "blocked": true,
+            "reason": reason,
             "duration_ms": elapsed_ms(started),
         }));
     }
@@ -131,11 +133,12 @@ mod tests {
     fn write_blocked_sets_blocked_true() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let log = AccessLog::open(tmp.path()).unwrap();
-        log.write_blocked(Zone::Zone3, "GET", "169.254.169.254", "/latest/meta-data", Instant::now());
+        log.write_blocked(Zone::Zone3, "GET", "169.254.169.254", "/latest/meta-data", "zone3_blocked", Instant::now());
         let content = std::fs::read_to_string(tmp.path()).unwrap();
         let entry: Value = serde_json::from_str(content.trim()).unwrap();
         assert_eq!(entry["zone"], 3);
         assert_eq!(entry["blocked"], true);
+        assert_eq!(entry["reason"], "zone3_blocked");
         assert!(entry["status"].is_null());
         assert!(entry["bytes"].is_null());
     }
@@ -145,7 +148,7 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let log = AccessLog::open(tmp.path()).unwrap();
         log.write_request(Zone::Zone2, "GET", "a.com", "/", 200, 10, Instant::now());
-        log.write_blocked(Zone::Zone3, "GET", "10.0.0.1", "/", Instant::now());
+        log.write_blocked(Zone::Zone3, "GET", "10.0.0.1", "/", "zone3_blocked", Instant::now());
         let content = std::fs::read_to_string(tmp.path()).unwrap();
         let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(lines.len(), 2);
