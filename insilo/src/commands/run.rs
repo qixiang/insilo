@@ -580,7 +580,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
 
     if !args.quiet {
         let session_name = args.name.as_deref().or(cfg.sandbox.name.as_deref());
-        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration, landlock_enabled, session_name);
+        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration, landlock_enabled, session_name, &args.cmd);
     }
 
     // ── Build child Command ─────────────────────────────────────────────────
@@ -742,7 +742,7 @@ fn fmt_proxy_bytes(bytes: u64) -> String {
 }
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
-fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>, landlock_enabled: bool, session_name: Option<&str>) {
+fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>, landlock_enabled: bool, session_name: Option<&str>, cmd: &[String]) {
     use std::io::{IsTerminal, Write};
 
     let color = std::io::stderr().is_terminal();
@@ -762,6 +762,17 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
 
     let name_str = session_name.map(|n| format!("  {cyn}{n}{rst}")).unwrap_or_default();
     let _ = writeln!(err, "{bold}insilo sandbox{rst}{name_str}  {dim}proxy :{proxy_port}  dns :{dns_port}{rst}");
+
+    // Command being sandboxed.
+    let cmd_display = cmd.iter().map(|a| {
+        if a.contains(' ') || a.contains('"') || a.contains('\'') || a.is_empty() {
+            format!("{a:?}")
+        } else {
+            a.clone()
+        }
+    }).collect::<Vec<_>>().join(" ");
+    let _ = writeln!(err, "  {dim}${rst} {cmd_display}");
+
     let _ = writeln!(err, "  workspace  {}", ws.display());
 
     // Extra Landlock paths (from config + CLI).
@@ -1361,19 +1372,19 @@ mod tests {
     #[test]
     fn startup_banner_default_config_does_not_panic() {
         let cfg = Config::default_config();
-        print_startup_banner(&cfg, 8080, 5353, None, true, None);
+        print_startup_banner(&cfg, 8080, 5353, None, true, None, &["echo".into(), "hello".into()]);
     }
 
     #[test]
     fn startup_banner_no_zone1_hosts() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true, None);
+        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()]);
     }
 
     #[test]
     fn startup_banner_many_zone1_hosts() {
         let cfg = make_cfg(true, vec!["a.com", "b.com", "c.com", "d.com", "e.com"], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true, None);
+        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()]);
     }
 
     #[test]
@@ -1393,7 +1404,7 @@ mod tests {
                 allowed_tools: vec!["read_file".into(), "bash".into()],
             },
         };
-        print_startup_banner(&cfg, 9999, 4444, None, true, None);
+        print_startup_banner(&cfg, 9999, 4444, None, true, None, &["test".into()]);
     }
 
     #[test]
@@ -1401,7 +1412,7 @@ mod tests {
         let mut cfg = make_cfg(true, vec![], false, false, false);
         cfg.sandbox.name = Some("test-session".into());
         // Config name used when no CLI name provided
-        print_startup_banner(&cfg, 1234, 5678, None, true, cfg.sandbox.name.as_deref());
+        print_startup_banner(&cfg, 1234, 5678, None, true, cfg.sandbox.name.as_deref(), &["test".into()]);
     }
 
     // ── validate_or_create_workspace ─────────────────────────────────────────
@@ -1606,13 +1617,22 @@ mod tests {
     #[test]
     fn startup_banner_with_timeout() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, Some(std::time::Duration::from_secs(1800)), true, None);
+        print_startup_banner(&cfg, 1234, 5678, Some(std::time::Duration::from_secs(1800)), true, None, &["test".into()]);
     }
 
     #[test]
     fn startup_banner_with_name() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true, Some("my-project"));
+        print_startup_banner(&cfg, 1234, 5678, None, true, Some("my-project"), &["claude".into()]);
+    }
+
+    #[test]
+    fn startup_banner_shows_command() {
+        let cfg = make_cfg(false, vec![], false, false, false);
+        // Multi-word command with an arg containing spaces should be quoted.
+        print_startup_banner(&cfg, 1234, 5678, None, true, None, &[
+            "bash".into(), "-c".into(), "echo hello world".into(),
+        ]);
     }
 
     #[test]
