@@ -395,6 +395,7 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
     let mut zone_counts: HashMap<u64, usize> = HashMap::new();
     let mut top_hosts: HashMap<String, usize> = HashMap::new();
     let mut top_actions: HashMap<String, usize> = HashMap::new();
+    let mut action_approved: HashMap<String, usize> = HashMap::new();
     let mut reason_counts: HashMap<String, usize> = HashMap::new();
     let mut first_ts: u64 = u64::MAX;
     let mut last_ts: u64 = 0;
@@ -427,9 +428,12 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
             "gate" => {
                 gate_total += 1;
                 let action = val["action"].as_str().unwrap_or("?").to_string();
-                *top_actions.entry(action).or_default() += 1;
+                *top_actions.entry(action.clone()).or_default() += 1;
                 match val["decision"].as_str() {
-                    Some("approved") => gate_approved += 1,
+                    Some("approved") => {
+                        gate_approved += 1;
+                        *action_approved.entry(action).or_default() += 1;
+                    }
                     Some("denied") => gate_denied += 1,
                     _ => {}
                 }
@@ -453,7 +457,9 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
         let mut action_vec: Vec<(&String, &usize)> = top_actions.iter().collect();
         action_vec.sort_by(|a, b| b.1.cmp(a.1));
         let top_a: Vec<serde_json::Value> = action_vec.iter().take(10).map(|(a, c)| {
-            serde_json::json!({"action": a, "count": c})
+            let approved = action_approved.get(*a).copied().unwrap_or(0);
+            let rate = if **c > 0 { approved as f64 * 100.0 / **c as f64 } else { 0.0 };
+            serde_json::json!({"action": a, "count": c, "approved": approved, "approval_rate": format!("{rate:.0}%")})
         }).collect();
 
         let out = serde_json::json!({
@@ -517,7 +523,9 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
         actions.sort_by(|a, b| b.1.cmp(&a.1));
         println!("  top actions:");
         for (action, count) in actions.iter().take(5) {
-            println!("    {count:>4}  {action}");
+            let approved = action_approved.get(action).copied().unwrap_or(0);
+            let rate = if *count > 0 { approved as f64 * 100.0 / *count as f64 } else { 0.0 };
+            println!("    {count:>4}  {action}  ({rate:.0}% approved)");
         }
     }
 
