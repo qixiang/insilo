@@ -124,6 +124,23 @@ drop_capabilities = [
 ]
 "#;
 
+pub fn list_presets() -> i32 {
+    let presets = [
+        ("claude",   "Claude Code — Anthropic API, gate enabled, safe defaults"),
+        ("opencode", "OpenCode — Anthropic + OpenAI APIs, gate disabled"),
+        ("aider",    "Aider — Anthropic + OpenAI + DeepSeek APIs, gate disabled"),
+    ];
+
+    eprintln!("Available presets:");
+    eprintln!();
+    for (name, desc) in &presets {
+        eprintln!("  {name:<10} {desc}");
+    }
+    eprintln!();
+    eprintln!("Usage: insilo init --preset <name>");
+    0
+}
+
 pub fn init(output: Option<PathBuf>, force: bool, preset: Option<&str>) -> i32 {
     let path = output.unwrap_or_else(|| PathBuf::from("insilo.toml"));
 
@@ -258,5 +275,10 @@ mod tests {
             let _cfg: crate::config::Config = toml::from_str(content)
                 .unwrap_or_else(|e| panic!("preset {name} is invalid TOML: {e}"));
         }
+    }
+
+    #[test]
+    fn list_presets_returns_zero() {
+        assert_eq!(list_presets(), 0);
     }
 }

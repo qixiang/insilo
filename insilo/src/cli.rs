@@ -238,6 +238,10 @@ pub struct InitArgs {
     /// Use a preset config tailored for a specific agent (claude, opencode, aider)
     #[arg(long, value_name = "AGENT")]
     pub preset: Option<String>,
+
+    /// List available presets and exit
+    #[arg(long)]
+    pub list: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -700,6 +704,7 @@ mod tests {
                 assert!(args.output.is_none());
                 assert!(!args.force);
                 assert!(args.preset.is_none());
+                assert!(!args.list);
             }
             _ => panic!("expected Init"),
         }
@@ -723,6 +728,17 @@ mod tests {
         match cli.command {
             Command::Init(args) => {
                 assert_eq!(args.preset.as_deref(), Some("claude"));
+            }
+            _ => panic!("expected Init"),
+        }
+    }
+
+    #[test]
+    fn parse_init_list() {
+        let cli = Cli::parse_from(["insilo", "init", "--list"]);
+        match cli.command {
+            Command::Init(args) => {
+                assert!(args.list);
             }
             _ => panic!("expected Init"),
         }
