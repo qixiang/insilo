@@ -524,6 +524,33 @@ fn init_preset_aider() {
     assert!(content.contains("api.deepseek.com"));
 }
 
+// ── example configs ───────────────────────────────────────────────────────
+
+#[test]
+fn example_configs_are_valid() {
+    // All example TOML files must parse and pass validation.
+    let examples_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("examples");
+    for entry in std::fs::read_dir(&examples_dir).expect("read examples/") {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "toml") {
+            let output = Command::new(insilo_bin())
+                .args(["config", "show", "--config"])
+                .arg(&path)
+                .output()
+                .expect("failed to run insilo");
+            assert!(
+                output.status.success(),
+                "example {} failed: {}",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
 // ── insilo run --dry-run secret masking ─────────────────────────────────────
 
 #[test]
