@@ -2,10 +2,18 @@
 name = "insilo"
 version = "0.1.0"
 edition = "2021"
+description = "AI Agent Sandbox — Landlock, seccomp, MITM proxy, and MCP gate for AI coding agents"
+license = "Apache-2.0"
+keywords = ["sandbox", "security", "ai-agent", "landlock", "seccomp"]
+categories = ["command-line-utilities", "os::linux-apis"]
 
 [[bin]]
 name = "insilo"
 path = "src/main.rs"
+
+[[bin]]
+name = "insilo-mangen"
+path = "src/mangen.rs"
 
 [dependencies]
 insilo-sandbox = { path = "../insilo-sandbox" }
@@ -21,6 +29,7 @@ tracing.workspace            = true
 tracing-subscriber.workspace = true
 tokio.workspace              = true
 tempfile.workspace           = true
+clap_mangen.workspace        = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix.workspace = true
