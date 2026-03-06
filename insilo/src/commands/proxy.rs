@@ -65,6 +65,8 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     let zone3 = entries.iter().filter(|e| e["zone"].as_u64() == Some(3)).count();
     let blocked = entries.iter().filter(|e| e["blocked"].as_bool() == Some(true)).count();
     let total_bytes: u64 = entries.iter().filter_map(|e| e["bytes"].as_u64()).sum();
+    let zone1_bytes: u64 = entries.iter().filter(|e| e["zone"].as_u64() == Some(1)).filter_map(|e| e["bytes"].as_u64()).sum();
+    let zone2_bytes: u64 = entries.iter().filter(|e| e["zone"].as_u64() == Some(2)).filter_map(|e| e["bytes"].as_u64()).sum();
 
     // Status code class breakdown (non-blocked entries only).
     let mut s2xx: usize = 0;
@@ -163,6 +165,8 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             "blocked": blocked,
             "block_reasons": block_reasons,
             "total_bytes": total_bytes,
+            "zone1_bytes": zone1_bytes,
+            "zone2_bytes": zone2_bytes,
             "status": {"2xx": s2xx, "3xx": s3xx, "4xx": s4xx, "5xx": s5xx, "other": sother},
             "methods": methods,
             "top_hosts": hosts,
@@ -197,8 +201,8 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     } else {
         ("", "", "", "", "")
     };
-    let _ = writeln!(out, "  {g}Zone 1{rst} (allowed APIs):  {zone1:>4}  {dim}({:.1}%){rst}", pct(zone1));
-    let _ = writeln!(out, "  {c}Zone 2{rst} (public web):    {zone2:>4}  {dim}({:.1}%){rst}", pct(zone2));
+    let _ = writeln!(out, "  {g}Zone 1{rst} (allowed APIs):  {zone1:>4}  {dim}({:.1}%)  {}{rst}", pct(zone1), fmt_bytes(zone1_bytes));
+    let _ = writeln!(out, "  {c}Zone 2{rst} (public web):    {zone2:>4}  {dim}({:.1}%)  {}{rst}", pct(zone2), fmt_bytes(zone2_bytes));
     let _ = writeln!(out, "  {r}Zone 3{rst} (internal IPs):  {zone3:>4}  {dim}({:.1}%){rst}", pct(zone3));
     let _ = writeln!(out, "  {r}Blocked{rst}:                {blocked:>4}  {dim}({:.1}%){rst}", pct(blocked));
     if !reason_vec.is_empty() {
