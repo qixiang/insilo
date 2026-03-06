@@ -200,6 +200,12 @@ pub struct RunArgs {
     #[arg(long = "env", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
     pub extra_env: Vec<String>,
 
+    /// Pass a host environment variable to the child process by name.
+    /// The value is read from the current environment.  May be repeated.
+    /// Example: --inherit-env LANG --inherit-env TERM
+    #[arg(long = "inherit-env", value_name = "VAR", action = clap::ArgAction::Append)]
+    pub inherit_env: Vec<String>,
+
     /// Grant read-only access to an additional path (added to Landlock
     /// allowlist).  May be repeated.  Useful for reference repos, docs, etc.
     #[arg(long, value_name = "PATH", action = clap::ArgAction::Append)]
@@ -622,6 +628,22 @@ mod tests {
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.extra_env, vec!["EDITOR=nano", "PAGER=less"]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_inherit_env_flag() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--inherit-env", "LANG",
+            "--inherit-env", "TERM",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.inherit_env, vec!["LANG", "TERM"]);
             }
             _ => panic!("expected Run"),
         }

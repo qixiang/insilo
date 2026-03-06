@@ -610,6 +610,15 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         }
     }
 
+    // --inherit-env VAR: pass host env var to child by name.
+    for var_name in &args.inherit_env {
+        if let Ok(val) = std::env::var(var_name) {
+            cmd.env(var_name, val);
+        } else {
+            warn!("--inherit-env {var_name}: not set in host environment, skipping");
+        }
+    }
+
     let workspace = cfg.sandbox.workspace.clone();
     let seccomp_enabled = cfg.security.seccomp;
 
@@ -1638,6 +1647,7 @@ mod tests {
             env_file: None,
             secret: vec![],
             extra_env: vec![],
+            inherit_env: vec![],
             read_only: vec![ro_dir],
             extra_rw: vec![],
             cmd: vec!["echo".into()],
@@ -1671,6 +1681,7 @@ mod tests {
             env_file: None,
             secret: vec![],
             extra_env: vec![],
+            inherit_env: vec![],
             read_only: vec![std::path::PathBuf::from("/nonexistent/path/xyz")],
             extra_rw: vec![],
             cmd: vec!["echo".into()],
@@ -1704,6 +1715,7 @@ mod tests {
             env_file: None,
             secret: vec![],
             extra_env: vec![],
+            inherit_env: vec![],
             read_only: vec![],
             extra_rw: vec![std::path::PathBuf::from("/nonexistent/rw/path")],
             cmd: vec!["echo".into()],
@@ -1739,6 +1751,7 @@ mod tests {
             env_file: None,
             secret: vec![],
             extra_env: vec![],
+            inherit_env: vec![],
             read_only: vec![],
             extra_rw: vec![rw_dir],
             cmd: vec!["echo".into()],
@@ -1778,6 +1791,7 @@ mod tests {
             env_file: None,
             secret: vec![],
             extra_env: vec![],
+            inherit_env: vec![],
             read_only: vec![],
             extra_rw: vec![],
             cmd: vec!["echo".into()],
@@ -1812,6 +1826,7 @@ mod tests {
             env_file: None,
             secret: vec!["KEY=secret_value_12345".into()],
             extra_env: vec![],
+            inherit_env: vec![],
             read_only: vec![],
             extra_rw: vec![],
             cmd: vec!["echo".into(), "hello".into()],
