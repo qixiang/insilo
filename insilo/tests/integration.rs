@@ -535,7 +535,7 @@ fn example_configs_are_valid() {
         .join("examples");
     for entry in std::fs::read_dir(&examples_dir).expect("read examples/") {
         let path = entry.unwrap().path();
-        if path.extension().map_or(false, |e| e == "toml") {
+        if path.extension().is_some_and(|e| e == "toml") {
             let output = Command::new(insilo_bin())
                 .args(["config", "show", "--config"])
                 .arg(&path)
