@@ -93,6 +93,10 @@ pub struct LogArgs {
     /// Print only the count of matching entries
     #[arg(long, short = 'c')]
     pub count: bool,
+
+    /// Show combined session statistics instead of individual entries
+    #[arg(long)]
+    pub stats: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -399,6 +403,18 @@ mod tests {
                 assert!(!args.follow);
                 assert!(!args.json);
                 assert!(!args.count);
+                assert!(!args.stats);
+            }
+            _ => panic!("expected Log"),
+        }
+    }
+
+    #[test]
+    fn parse_log_stats_flag() {
+        let cli = Cli::parse_from(["insilo", "log", "--stats"]);
+        match cli.command {
+            Command::Log(args) => {
+                assert!(args.stats);
             }
             _ => panic!("expected Log"),
         }

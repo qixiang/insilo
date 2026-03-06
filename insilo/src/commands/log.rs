@@ -29,6 +29,7 @@ pub fn log(args: LogArgs) -> i32 {
         args.follow,
         args.json,
         args.count,
+        args.stats,
     )
 }
 
@@ -128,6 +129,7 @@ fn cmd_log(
     follow: bool,
     json: bool,
     count: bool,
+    stats: bool,
 ) -> i32 {
     let ws = workspace
         .canonicalize()
@@ -181,6 +183,12 @@ fn cmd_log(
         0
     };
 
+    // ── Stats mode ────────────────────────────────────────────────────────
+    if stats {
+        print_unified_stats(&entries[start..], json);
+        return 0;
+    }
+
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     let mut matched: usize = 0;
@@ -204,7 +212,7 @@ fn cmd_log(
     }
     let _ = out.flush();
 
-    if !follow || count {
+    if !follow || count || stats {
         return 0;
     }
 
@@ -373,6 +381,133 @@ fn print_merged_entry(out: &mut impl Write, entry: &MergedEntry, color: bool) {
     }
 }
 
+// ── Unified stats ────────────────────────────────────────────────────────────
+
+fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
+    use std::collections::HashMap;
+
+    let mut proxy_total: usize = 0;
+    let mut proxy_blocked: usize = 0;
+    let mut gate_total: usize = 0;
+    let mut gate_approved: usize = 0;
+    let mut gate_denied: usize = 0;
+    let mut zone_counts: HashMap<u64, usize> = HashMap::new();
+    let mut top_hosts: HashMap<String, usize> = HashMap::new();
+    let mut top_actions: HashMap<String, usize> = HashMap::new();
+    let mut reason_counts: HashMap<String, usize> = HashMap::new();
+
+    for entry in entries {
+        let val: serde_json::Value = match serde_json::from_str(&entry.line) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+
+        match entry.source {
+            "proxy" => {
+                proxy_total += 1;
+                let zone = val["zone"].as_u64().unwrap_or(0);
+                *zone_counts.entry(zone).or_default() += 1;
+                let host = val["host"].as_str().unwrap_or("?").to_string();
+                *top_hosts.entry(host).or_default() += 1;
+                if val["blocked"].as_bool() == Some(true) {
+                    proxy_blocked += 1;
+                    let reason = val["reason"].as_str().unwrap_or("unknown").to_string();
+                    *reason_counts.entry(reason).or_default() += 1;
+                }
+            }
+            "gate" => {
+                gate_total += 1;
+                let action = val["action"].as_str().unwrap_or("?").to_string();
+                *top_actions.entry(action).or_default() += 1;
+                match val["decision"].as_str() {
+                    Some("approved") => gate_approved += 1,
+                    Some("denied") => gate_denied += 1,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if json_mode {
+        let mut zone_map = serde_json::Map::new();
+        for (z, c) in &zone_counts {
+            zone_map.insert(format!("zone{z}"), serde_json::Value::Number((*c as u64).into()));
+        }
+        let mut host_vec: Vec<(&String, &usize)> = top_hosts.iter().collect();
+        host_vec.sort_by(|a, b| b.1.cmp(a.1));
+        let top_h: Vec<serde_json::Value> = host_vec.iter().take(10).map(|(h, c)| {
+            serde_json::json!({"host": h, "count": c})
+        }).collect();
+        let mut action_vec: Vec<(&String, &usize)> = top_actions.iter().collect();
+        action_vec.sort_by(|a, b| b.1.cmp(a.1));
+        let top_a: Vec<serde_json::Value> = action_vec.iter().take(10).map(|(a, c)| {
+            serde_json::json!({"action": a, "count": c})
+        }).collect();
+
+        let out = serde_json::json!({
+            "total_entries": entries.len(),
+            "proxy": {
+                "total": proxy_total,
+                "blocked": proxy_blocked,
+                "zones": zone_map,
+                "top_hosts": top_h,
+                "block_reasons": reason_counts,
+            },
+            "gate": {
+                "total": gate_total,
+                "approved": gate_approved,
+                "denied": gate_denied,
+                "top_actions": top_a,
+            },
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        return;
+    }
+
+    // Text output
+    println!("Total entries: {}", entries.len());
+    println!();
+
+    if proxy_total > 0 {
+        println!("Proxy: {} requests ({} blocked)", proxy_total, proxy_blocked);
+        let mut zones: Vec<(u64, usize)> = zone_counts.into_iter().collect();
+        zones.sort_by_key(|(z, _)| *z);
+        let zone_parts: Vec<String> = zones.iter().map(|(z, c)| format!("Z{z}:{c}")).collect();
+        println!("  zones: {}", zone_parts.join("  "));
+
+        if proxy_blocked > 0 {
+            let mut reasons: Vec<(String, usize)> = reason_counts.into_iter().collect();
+            reasons.sort_by(|a, b| b.1.cmp(&a.1));
+            let reason_parts: Vec<String> = reasons.iter().map(|(r, c)| format!("{r}:{c}")).collect();
+            println!("  reasons: {}", reason_parts.join(" · "));
+        }
+
+        let mut hosts: Vec<(String, usize)> = top_hosts.into_iter().collect();
+        hosts.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("  top hosts:");
+        for (host, count) in hosts.iter().take(5) {
+            println!("    {count:>4}  {host}");
+        }
+    }
+
+    if gate_total > 0 {
+        if proxy_total > 0 { println!(); }
+        println!("Gate: {} calls ({} approved, {} denied)", gate_total, gate_approved, gate_denied);
+
+        let mut actions: Vec<(String, usize)> = top_actions.into_iter().collect();
+        actions.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("  top actions:");
+        for (action, count) in actions.iter().take(5) {
+            println!("    {count:>4}  {action}");
+        }
+    }
+
+    if proxy_total == 0 && gate_total == 0 {
+        println!("No entries.");
+    }
+}
+
 fn fmt_unix_secs(ts: u64) -> String {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     let dt = UNIX_EPOCH + Duration::from_secs(ts);
@@ -429,32 +564,32 @@ mod tests {
     #[test]
     fn merged_log_returns_zero() {
         let dir = write_logs(&[PROXY1, PROXY2], &[GATE1, GATE2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false, false), 0);
     }
 
     #[test]
     fn merged_log_no_files_returns_nonzero() {
         let dir = tempfile::tempdir().unwrap();
-        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false), 0);
+        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false, false), 0);
     }
 
     #[test]
     fn merged_log_json_mode() {
         let dir = write_logs(&[PROXY1], &[GATE1]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, true, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, true, false, false), 0);
     }
 
     #[test]
     fn merged_log_count_mode() {
         let dir = write_logs(&[PROXY1, PROXY2], &[GATE1, GATE2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, true), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, true, false), 0);
     }
 
     #[test]
     fn merged_log_source_filter_proxy() {
         let dir = write_logs(&[PROXY1], &[GATE1]);
         assert_eq!(
-            cmd_log(dir.path().to_path_buf(), None, Some("proxy".to_string()), LogFilter::none(), None, false, false, false),
+            cmd_log(dir.path().to_path_buf(), None, Some("proxy".to_string()), LogFilter::none(), None, false, false, false, false),
             0
         );
     }
@@ -463,7 +598,7 @@ mod tests {
     fn merged_log_source_filter_gate() {
         let dir = write_logs(&[PROXY1], &[GATE1]);
         assert_eq!(
-            cmd_log(dir.path().to_path_buf(), None, Some("gate".to_string()), LogFilter::none(), None, false, false, false),
+            cmd_log(dir.path().to_path_buf(), None, Some("gate".to_string()), LogFilter::none(), None, false, false, false, false),
             0
         );
     }
@@ -471,26 +606,26 @@ mod tests {
     #[test]
     fn merged_log_last_n() {
         let dir = write_logs(&[PROXY1, PROXY2], &[GATE1, GATE2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(2), None, LogFilter::none(), None, false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(2), None, LogFilter::none(), None, false, false, false, false), 0);
     }
 
     #[test]
     fn merged_log_since_filters() {
         let dir = write_logs(&[PROXY1, PROXY2], &[GATE1, GATE2]);
         // Threshold at 2500: only PROXY2 (ts=3000) and GATE2 (ts=4000) pass.
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), Some(2500), false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), Some(2500), false, false, false, false), 0);
     }
 
     #[test]
     fn merged_log_proxy_only_file() {
         let dir = write_logs(&[PROXY1], &[]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false, false), 0);
     }
 
     #[test]
     fn merged_log_gate_only_file() {
         let dir = write_logs(&[], &[GATE1]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false, false), 0);
     }
 
     #[test]
@@ -503,28 +638,52 @@ mod tests {
         );
         // blocked_only=true should not crash and should return 0
         let filter = LogFilter { blocked_only: true, host: None, action: None, grep: None };
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, filter, None, false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, filter, None, false, false, false, false), 0);
     }
 
     #[test]
     fn merged_log_host_filter() {
         let dir = write_logs(&[PROXY1, PROXY2], &[GATE1]);
         let filter = LogFilter { blocked_only: false, host: Some("anthropic".into()), action: None, grep: None };
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, filter, None, false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, filter, None, false, false, false, false), 0);
     }
 
     #[test]
     fn merged_log_action_filter() {
         let dir = write_logs(&[PROXY1], &[GATE1, GATE2]);
         let filter = LogFilter { blocked_only: false, host: None, action: Some("bash".into()), grep: None };
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, filter, None, false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, filter, None, false, false, false, false), 0);
     }
 
     #[test]
     fn merged_log_grep_filter() {
         let dir = write_logs(&[PROXY1, PROXY2], &[GATE1, GATE2]);
         let filter = LogFilter { blocked_only: false, host: None, action: None, grep: Some("anthropic".into()) };
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, filter, None, false, false, false), 0);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, filter, None, false, false, false, false), 0);
+    }
+
+    #[test]
+    fn merged_log_stats_mode() {
+        let dir = write_logs(&[PROXY1, PROXY2], &[GATE1, GATE2]);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false, true), 0);
+    }
+
+    #[test]
+    fn merged_log_stats_json_mode() {
+        let dir = write_logs(&[PROXY1, PROXY2], &[GATE1, GATE2]);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, true, false, true), 0);
+    }
+
+    #[test]
+    fn merged_log_stats_proxy_only() {
+        let dir = write_logs(&[PROXY1, PROXY2], &[]);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false, true), 0);
+    }
+
+    #[test]
+    fn merged_log_stats_gate_only() {
+        let dir = write_logs(&[], &[GATE1, GATE2]);
+        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false, true), 0);
     }
 
     #[test]
