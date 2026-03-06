@@ -562,15 +562,65 @@ fn print_entry(entry: &serde_json::Value, color: bool) {
     };
     let zone_tag = format!("{zone_open}[Z{zone}]{zone_close}");
 
+    let dur_str = fmt_duration_ms(duration_ms, color);
+
     if blocked {
         let reason = entry["reason"].as_str().unwrap_or("blocked");
         let label = if color { format!("\x1b[31m{reason}\x1b[0m") } else { reason.to_string() };
-        println!("{ts_str}  {zone_tag}  {method:<6}  {host}  {path}  {label}  {duration_ms}ms");
+        println!("{ts_str}  {zone_tag}  {method:<6}  {host}  {path}  {label}  {dur_str}");
     } else {
         let status = entry["status"].as_u64().unwrap_or(0);
         let bytes = entry["bytes"].as_u64().unwrap_or(0);
-        println!("{ts_str}  {zone_tag}  {method:<6}  {host}  {path}  {status}  {bytes}B  {duration_ms}ms");
+        let status_str = fmt_status(status, color);
+        let bytes_str = fmt_log_bytes(bytes);
+        println!("{ts_str}  {zone_tag}  {method:<6}  {host}  {path}  {status_str}  {bytes_str}  {dur_str}");
     }
+}
+
+/// Format an HTTP status code with color: 2xx green, 3xx cyan, 4xx yellow, 5xx red.
+fn fmt_status(status: u64, color: bool) -> String {
+    if !color {
+        return status.to_string();
+    }
+    let c = match status {
+        200..=299 => "\x1b[32m", // green
+        300..=399 => "\x1b[36m", // cyan
+        400..=499 => "\x1b[33m", // yellow
+        500..=599 => "\x1b[31m", // red
+        _ => "\x1b[2m",         // dim
+    };
+    format!("{c}{status}\x1b[0m")
+}
+
+/// Format bytes compactly for log lines.
+fn fmt_log_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1}MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{:.1}KB", bytes as f64 / 1_000.0)
+    } else {
+        format!("{bytes}B")
+    }
+}
+
+/// Format duration in ms with color: >1s red, >200ms yellow, otherwise dim.
+fn fmt_duration_ms(ms: u64, color: bool) -> String {
+    let text = if ms >= 1000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        format!("{ms}ms")
+    };
+    if !color {
+        return text;
+    }
+    let c = if ms >= 1000 {
+        "\x1b[31m" // red
+    } else if ms >= 200 {
+        "\x1b[33m" // yellow
+    } else {
+        "\x1b[2m" // dim
+    };
+    format!("{c}{text}\x1b[0m")
 }
 
 /// Format a Unix timestamp (seconds since epoch) as "YYYY-MM-DD HH:MM:SS UTC".
@@ -910,5 +960,45 @@ mod tests {
         let dir = write_log(entries);
         // Threshold far in the future → all entries filtered out.
         assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(9999999999), false), 0);
+    }
+
+    #[test]
+    fn fmt_status_no_color() {
+        assert_eq!(fmt_status(200, false), "200");
+        assert_eq!(fmt_status(404, false), "404");
+        assert_eq!(fmt_status(500, false), "500");
+    }
+
+    #[test]
+    fn fmt_status_with_color() {
+        let s200 = fmt_status(200, true);
+        assert!(s200.contains("200"));
+        assert!(s200.contains("\x1b[32m")); // green
+        let s500 = fmt_status(500, true);
+        assert!(s500.contains("\x1b[31m")); // red
+    }
+
+    #[test]
+    fn fmt_log_bytes_units() {
+        assert_eq!(fmt_log_bytes(0), "0B");
+        assert_eq!(fmt_log_bytes(999), "999B");
+        assert_eq!(fmt_log_bytes(1500), "1.5KB");
+        assert_eq!(fmt_log_bytes(2_500_000), "2.5MB");
+    }
+
+    #[test]
+    fn fmt_duration_ms_units() {
+        assert_eq!(fmt_duration_ms(50, false), "50ms");
+        assert_eq!(fmt_duration_ms(1500, false), "1.5s");
+    }
+
+    #[test]
+    fn fmt_duration_ms_color_thresholds() {
+        let fast = fmt_duration_ms(50, true);
+        assert!(fast.contains("\x1b[2m")); // dim
+        let medium = fmt_duration_ms(300, true);
+        assert!(medium.contains("\x1b[33m")); // yellow
+        let slow = fmt_duration_ms(2000, true);
+        assert!(slow.contains("\x1b[31m")); // red
     }
 }
