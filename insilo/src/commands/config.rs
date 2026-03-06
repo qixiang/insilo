@@ -297,6 +297,20 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Warn about secret values that reference unset environment variables.
+    for (key, val) in &cfg.secrets {
+        for var_name in extract_env_var_refs(val) {
+            if std::env::var(&var_name).is_err() {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "secrets.{key} references ${var_name} but it is not set in the current environment"
+                    ),
+                });
+            }
+        }
+    }
+
     // Secrets defined but no Zone 1 hosts means secrets can never be injected.
     if !cfg.secrets.is_empty() && cfg.network.allow_hosts.is_empty() {
         issues.push(Issue {
@@ -320,6 +334,33 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     }
 
     issues
+}
+
+/// Extract environment variable names referenced via `$VAR` or `${VAR}` syntax.
+fn extract_env_var_refs(s: &str) -> Vec<String> {
+    let mut vars = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '$' { continue; }
+        if chars.peek() == Some(&'$') { chars.next(); continue; }
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            let name: String = chars.by_ref().take_while(|c| *c != '}').collect();
+            if !name.is_empty() { vars.push(name); }
+        } else {
+            let mut name = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    name.push(c);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if !name.is_empty() { vars.push(name); }
+        }
+    }
+    vars
 }
 
 /// Return true if `s` contains any glob metacharacter (`*`, `?`, `[`).
@@ -685,5 +726,60 @@ mod tests {
         cfg.sandbox.timeout = Some("30m".into());
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("sandbox.timeout")));
+    }
+
+    #[test]
+    fn extract_env_var_refs_plain() {
+        let refs = extract_env_var_refs("$FOO_BAR");
+        assert_eq!(refs, vec!["FOO_BAR"]);
+    }
+
+    #[test]
+    fn extract_env_var_refs_braced() {
+        let refs = extract_env_var_refs("${MY_VAR}");
+        assert_eq!(refs, vec!["MY_VAR"]);
+    }
+
+    #[test]
+    fn extract_env_var_refs_none() {
+        let refs = extract_env_var_refs("no variables here");
+        assert!(refs.is_empty());
+    }
+
+    #[test]
+    fn extract_env_var_refs_escaped_dollar() {
+        let refs = extract_env_var_refs("$$HOME");
+        assert!(refs.is_empty());
+    }
+
+    #[test]
+    fn extract_env_var_refs_multiple() {
+        let refs = extract_env_var_refs("$A and ${B}");
+        assert_eq!(refs, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn secret_env_var_ref_unset_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        cfg.secrets.insert("API_KEY".into(), "$INSILO_TEST_DEFINITELY_UNSET_XYZ".into());
+        std::env::remove_var("INSILO_TEST_DEFINITELY_UNSET_XYZ");
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("INSILO_TEST_DEFINITELY_UNSET_XYZ")
+                && i.message.contains("not set")
+        }));
+    }
+
+    #[test]
+    fn secret_env_var_ref_set_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        std::env::set_var("INSILO_TEST_SET_VAR", "value");
+        cfg.secrets.insert("API_KEY".into(), "$INSILO_TEST_SET_VAR".into());
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("INSILO_TEST_SET_VAR")));
+        std::env::remove_var("INSILO_TEST_SET_VAR");
     }
 }

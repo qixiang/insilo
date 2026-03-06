@@ -31,7 +31,9 @@ allow_hosts = []
 # zone2_max_bytes = 52428800      # max cumulative response bytes (default: 50 MB shown)
 
 [secrets]
-# ANTHROPIC_API_KEY = "sk-ant-..."
+# Values support $VAR_NAME and ${VAR_NAME} expansion from the host environment.
+# ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
+# OPENAI_API_KEY = "${OPENAI_API_KEY}"
 
 [gate]
 # When true, insilo run writes a .mcp.json in the workspace so Claude Code

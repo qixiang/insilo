@@ -270,6 +270,55 @@ fn parse_zone1_path_rule(raw: &str) -> anyhow::Result<(String, Vec<String>)> {
     Ok((host, paths))
 }
 
+/// Expand `$VAR_NAME` and `${VAR_NAME}` references in a string using
+/// environment variables.  Unset variables are replaced with empty string.
+/// A literal `$` can be escaped as `$$`.
+fn expand_env_vars(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch != '$' {
+            result.push(ch);
+            continue;
+        }
+        // $$ → literal $
+        if chars.peek() == Some(&'$') {
+            chars.next();
+            result.push('$');
+            continue;
+        }
+        // ${VAR_NAME}
+        if chars.peek() == Some(&'{') {
+            chars.next(); // consume '{'
+            let var_name: String = chars.by_ref().take_while(|c| *c != '}').collect();
+            if !var_name.is_empty() {
+                if let Ok(val) = std::env::var(&var_name) {
+                    result.push_str(&val);
+                }
+            }
+            continue;
+        }
+        // $VAR_NAME (alphanumeric + underscore)
+        let mut var_name = String::new();
+        while let Some(&c) = chars.peek() {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                var_name.push(c);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if !var_name.is_empty() {
+            if let Ok(val) = std::env::var(&var_name) {
+                result.push_str(&val);
+            }
+        }
+    }
+
+    result
+}
+
 fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let mut cfg = Config::load(args.config.as_ref())?;
 
@@ -345,6 +394,12 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             anyhow::anyhow!("--secret {:?} must be KEY=VALUE", kv)
         })?;
         cfg.secrets.insert(key.to_string(), val.to_string());
+    }
+
+    // Expand environment variable references in secret values.
+    // Supports $VAR_NAME and ${VAR_NAME} syntax.
+    for val in cfg.secrets.values_mut() {
+        *val = expand_env_vars(val);
     }
 
     // Merge config + CLI read-only paths and validate all exist.
@@ -1466,6 +1521,52 @@ mod tests {
         let (host, paths) = parse_zone1_path_rule("  api.a.com : /v1 , /v2 ").unwrap();
         assert_eq!(host, "api.a.com");
         assert_eq!(paths, vec!["/v1", "/v2"]);
+    }
+
+    // ── expand_env_vars ────────────────────────────────────────────────────
+
+    #[test]
+    fn expand_env_plain_var() {
+        std::env::set_var("INSILO_TEST_EXPAND_A", "hello");
+        assert_eq!(expand_env_vars("$INSILO_TEST_EXPAND_A"), "hello");
+        std::env::remove_var("INSILO_TEST_EXPAND_A");
+    }
+
+    #[test]
+    fn expand_env_braced_var() {
+        std::env::set_var("INSILO_TEST_EXPAND_B", "world");
+        assert_eq!(expand_env_vars("${INSILO_TEST_EXPAND_B}"), "world");
+        std::env::remove_var("INSILO_TEST_EXPAND_B");
+    }
+
+    #[test]
+    fn expand_env_escaped_dollar() {
+        assert_eq!(expand_env_vars("$$HOME"), "$HOME");
+    }
+
+    #[test]
+    fn expand_env_unset_var_becomes_empty() {
+        std::env::remove_var("INSILO_TEST_EXPAND_NONEXISTENT");
+        assert_eq!(expand_env_vars("$INSILO_TEST_EXPAND_NONEXISTENT"), "");
+    }
+
+    #[test]
+    fn expand_env_mixed_text() {
+        std::env::set_var("INSILO_TEST_EXPAND_C", "sk-ant-123");
+        assert_eq!(expand_env_vars("Bearer $INSILO_TEST_EXPAND_C!"), "Bearer sk-ant-123!");
+        std::env::remove_var("INSILO_TEST_EXPAND_C");
+    }
+
+    #[test]
+    fn expand_env_no_vars_passthrough() {
+        assert_eq!(expand_env_vars("just plain text"), "just plain text");
+    }
+
+    #[test]
+    fn expand_env_braced_in_middle() {
+        std::env::set_var("INSILO_TEST_EXPAND_D", "value");
+        assert_eq!(expand_env_vars("prefix-${INSILO_TEST_EXPAND_D}-suffix"), "prefix-value-suffix");
+        std::env::remove_var("INSILO_TEST_EXPAND_D");
     }
 
     // ── --timeout parsing ──────────────────────────────────────────────────
