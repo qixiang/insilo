@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "insilo",
     about = "AI Agent Sandbox — isolate AI agent processes",
-    version
+    version = env!("INSILO_VERSION")
 )]
 pub struct Cli {
     #[command(subcommand)]
