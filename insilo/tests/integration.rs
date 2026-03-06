@@ -392,7 +392,7 @@ fn run_dry_run_with_config() {
     std::fs::write(
         &cfg,
         "[sandbox]\nworkspace = \"/tmp/test\"\n\
-         [network]\nzone2_enabled = true\nallow_hosts = [\"api.example.com\"]\n",
+         [network]\nallow_hosts = [\"api.example.com\"]\n",
     )
     .unwrap();
     let output = Command::new(insilo_bin())

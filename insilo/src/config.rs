@@ -4,6 +4,19 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_CONFIG: &str = include_str!("../../data/config.toml");
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_drop_capabilities() -> Vec<String> {
+    vec![
+        "CAP_NET_RAW".to_string(),
+        "CAP_SYS_PTRACE".to_string(),
+        "CAP_SYS_ADMIN".to_string(),
+        "CAP_MKNOD".to_string(),
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -80,8 +93,10 @@ pub struct Zone1PathRule {
 #[serde(deny_unknown_fields)]
 pub struct NetworkSection {
     /// Allow Zone 2 (GET-only public web) traffic.
+    #[serde(default = "default_true")]
     pub zone2_enabled: bool,
     /// Zone 1 hostnames (full access + secret injection).
+    #[serde(default)]
     pub allow_hosts: Vec<String>,
     /// Explicitly blocked hostnames.  A host on this list is always classified
     /// as Zone 3 (blocked), even if it appears in `allow_hosts`.
@@ -129,6 +144,7 @@ impl Default for NetworkSection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecuritySection {
+    #[serde(default = "default_true")]
     pub seccomp: bool,
     /// Enable network namespace isolation.
     ///
@@ -139,7 +155,9 @@ pub struct SecuritySection {
     ///
     /// Requires `CAP_NET_ADMIN` in the host network namespace (or root).
     /// Set to `false` (the default) for proxy-only behaviour.
+    #[serde(default)]
     pub network_namespace: bool,
+    #[serde(default = "default_drop_capabilities")]
     pub drop_capabilities: Vec<String>,
 }
 
@@ -477,5 +495,47 @@ mod tests {
         let s = cfg.to_toml();
         let cfg2: Config = toml::from_str(&s).unwrap();
         assert_eq!(cfg2.gate.auto_deny.len(), 2);
+    }
+
+    #[test]
+    fn minimal_config_parses() {
+        // Only workspace — all other fields use defaults.
+        let cfg: Config = toml::from_str("[sandbox]\nworkspace = \".\"\n").unwrap();
+        assert!(cfg.network.zone2_enabled);
+        assert!(cfg.network.allow_hosts.is_empty());
+        assert!(cfg.security.seccomp);
+        assert!(!cfg.security.network_namespace);
+        assert_eq!(cfg.security.drop_capabilities.len(), 4);
+        assert!(!cfg.gate.enabled);
+    }
+
+    #[test]
+    fn partial_network_section_parses() {
+        // [network] with only allow_hosts — zone2_enabled should default to true.
+        let cfg: Config = toml::from_str(
+            "[sandbox]\nworkspace = \".\"\n[network]\nallow_hosts = [\"api.example.com\"]\n",
+        )
+        .unwrap();
+        assert!(cfg.network.zone2_enabled);
+        assert_eq!(cfg.network.allow_hosts, vec!["api.example.com"]);
+    }
+
+    #[test]
+    fn partial_security_section_parses() {
+        // [security] with only seccomp — other fields should default.
+        let cfg: Config =
+            toml::from_str("[sandbox]\nworkspace = \".\"\n[security]\nseccomp = false\n").unwrap();
+        assert!(!cfg.security.seccomp);
+        assert!(!cfg.security.network_namespace);
+        assert_eq!(cfg.security.drop_capabilities.len(), 4);
+    }
+
+    #[test]
+    fn empty_config_uses_all_defaults() {
+        // Completely empty TOML — everything should use defaults.
+        let cfg: Config = toml::from_str("").unwrap();
+        assert_eq!(cfg.sandbox.workspace, PathBuf::from("."));
+        assert!(cfg.network.zone2_enabled);
+        assert!(cfg.security.seccomp);
     }
 }
