@@ -388,6 +388,7 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
 
     let mut proxy_total: usize = 0;
     let mut proxy_blocked: usize = 0;
+    let mut proxy_bytes: u64 = 0;
     let mut gate_total: usize = 0;
     let mut gate_approved: usize = 0;
     let mut gate_denied: usize = 0;
@@ -395,8 +396,15 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
     let mut top_hosts: HashMap<String, usize> = HashMap::new();
     let mut top_actions: HashMap<String, usize> = HashMap::new();
     let mut reason_counts: HashMap<String, usize> = HashMap::new();
+    let mut first_ts: u64 = u64::MAX;
+    let mut last_ts: u64 = 0;
 
     for entry in entries {
+        if entry.ts > 0 {
+            first_ts = first_ts.min(entry.ts);
+            last_ts = last_ts.max(entry.ts);
+        }
+
         let val: serde_json::Value = match serde_json::from_str(&entry.line) {
             Ok(v) => v,
             Err(_) => continue,
@@ -409,6 +417,7 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
                 *zone_counts.entry(zone).or_default() += 1;
                 let host = val["host"].as_str().unwrap_or("?").to_string();
                 *top_hosts.entry(host).or_default() += 1;
+                proxy_bytes += val["bytes"].as_u64().unwrap_or(0);
                 if val["blocked"].as_bool() == Some(true) {
                     proxy_blocked += 1;
                     let reason = val["reason"].as_str().unwrap_or("unknown").to_string();
@@ -429,6 +438,8 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
         }
     }
 
+    let duration_secs = if first_ts < u64::MAX { last_ts.saturating_sub(first_ts) } else { 0 };
+
     if json_mode {
         let mut zone_map = serde_json::Map::new();
         for (z, c) in &zone_counts {
@@ -447,9 +458,13 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
 
         let out = serde_json::json!({
             "total_entries": entries.len(),
+            "duration_secs": duration_secs,
+            "first_ts": if first_ts < u64::MAX { first_ts } else { 0 },
+            "last_ts": last_ts,
             "proxy": {
                 "total": proxy_total,
                 "blocked": proxy_blocked,
+                "bytes": proxy_bytes,
                 "zones": zone_map,
                 "top_hosts": top_h,
                 "block_reasons": reason_counts,
@@ -467,10 +482,13 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
 
     // Text output
     println!("Total entries: {}", entries.len());
+    if duration_secs > 0 {
+        println!("Duration:      {}", fmt_duration(duration_secs));
+    }
     println!();
 
     if proxy_total > 0 {
-        println!("Proxy: {} requests ({} blocked)", proxy_total, proxy_blocked);
+        println!("Proxy: {} requests ({} blocked, {})", proxy_total, proxy_blocked, fmt_bytes(proxy_bytes));
         let mut zones: Vec<(u64, usize)> = zone_counts.into_iter().collect();
         zones.sort_by_key(|(z, _)| *z);
         let zone_parts: Vec<String> = zones.iter().map(|(z, c)| format!("Z{z}:{c}")).collect();
@@ -505,6 +523,28 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
 
     if proxy_total == 0 && gate_total == 0 {
         println!("No entries.");
+    }
+}
+
+fn fmt_bytes(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else if n < 1024 * 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else if n < 1024 * 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} GB", n as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+fn fmt_duration(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
     }
 }
 
