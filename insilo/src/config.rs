@@ -41,6 +41,10 @@ pub struct SandboxSection {
     /// CLI `--write` appends to this list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rw_paths: Vec<PathBuf>,
+    /// Environment variables to inherit from the host.
+    /// CLI `--inherit-env` appends to this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherit_env: Vec<String>,
 }
 
 impl Default for SandboxSection {
@@ -51,6 +55,7 @@ impl Default for SandboxSection {
             timeout: None,
             read_only_paths: Vec::new(),
             rw_paths: Vec::new(),
+            inherit_env: Vec::new(),
         }
     }
 }
@@ -427,6 +432,22 @@ mod tests {
     fn sandbox_name_defaults_to_none() {
         let cfg = Config::default_config();
         assert!(cfg.sandbox.name.is_none());
+    }
+
+    #[test]
+    fn sandbox_inherit_env_round_trips() {
+        let toml_str = "[sandbox]\nworkspace = \".\"\ninherit_env = [\"LANG\", \"TERM\"]\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.sandbox.inherit_env, vec!["LANG", "TERM"]);
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.sandbox.inherit_env, cfg.sandbox.inherit_env);
+    }
+
+    #[test]
+    fn sandbox_inherit_env_defaults_to_empty() {
+        let cfg = Config::default_config();
+        assert!(cfg.sandbox.inherit_env.is_empty());
     }
 
     #[test]

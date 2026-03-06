@@ -610,12 +610,18 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         }
     }
 
-    // --inherit-env VAR: pass host env var to child by name.
-    for var_name in &args.inherit_env {
+    // Inherit env vars from config + CLI (deduplicated).
+    let mut inherit_vars: Vec<&str> = cfg.sandbox.inherit_env.iter().map(String::as_str).collect();
+    for v in &args.inherit_env {
+        if !inherit_vars.contains(&v.as_str()) {
+            inherit_vars.push(v);
+        }
+    }
+    for var_name in &inherit_vars {
         if let Ok(val) = std::env::var(var_name) {
             cmd.env(var_name, val);
         } else {
-            warn!("--inherit-env {var_name}: not set in host environment, skipping");
+            warn!("inherit-env {var_name}: not set in host environment, skipping");
         }
     }
 
@@ -1336,7 +1342,7 @@ mod tests {
     fn make_cfg(zone2: bool, allow_hosts: Vec<&str>, namespace: bool, seccomp: bool, gate: bool) -> Config {
         use crate::config::{GateSection, NetworkSection, SandboxSection, SecuritySection};
         Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("."), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![] },
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("."), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![], inherit_env: vec![] },
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
@@ -1374,7 +1380,7 @@ mod tests {
     fn startup_banner_gate_with_all_options() {
         use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
         let cfg = Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![] },
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![], inherit_env: vec![] },
             network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], blocked_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: Default::default(),
             security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },

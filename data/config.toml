@@ -10,6 +10,8 @@ workspace = "."
 # read_only_paths = ["/opt/docs", "/home/user/reference-repo"]
 # Additional read-write directories beyond the workspace (CLI --write appends).
 # rw_paths = ["/tmp/output", "/var/cache/myapp"]
+# Environment variables to inherit from the host (CLI --inherit-env appends).
+# inherit_env = ["LANG", "TERM", "TZ"]
 
 [network]
 zone2_enabled = true
