@@ -199,7 +199,12 @@ insilo completions fish
 ## Configuration
 
 By default insilo looks for `insilo.toml` in the current directory. If not found,
-built-in defaults are used.
+built-in defaults are used. See [`examples/`](examples/) for ready-to-use
+configs:
+
+- [`claude-strict.toml`](examples/claude-strict.toml) — Claude Code with gate, path rules, Zone 2 limits
+- [`minimal.toml`](examples/minimal.toml) — sandbox with no network access
+- [`multi-provider.toml`](examples/multi-provider.toml) — Anthropic + OpenAI + search APIs
 
 ```toml
 [sandbox]
@@ -389,7 +394,9 @@ insilo/
 
 ---
 
-## Limitations
+## Security
+
+**Key limitations:**
 
 - **Proxy bypass:** Without `network_namespace = true`, processes can
   open raw TCP sockets bypassing `HTTP_PROXY`. Enable network namespace isolation to close this.
