@@ -260,6 +260,12 @@ pub enum ConfigSubcommand {
         #[arg(short, long, value_name = "FILE")]
         config: Option<std::path::PathBuf>,
     },
+    /// Show differences between the effective config and built-in defaults
+    Diff {
+        /// Config file path
+        #[arg(short, long, value_name = "FILE")]
+        config: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -750,6 +756,18 @@ mod tests {
                     assert_eq!(config.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
                 }
                 other => panic!("expected Validate, got {other:?}"),
+            },
+            _ => panic!("expected Config"),
+        }
+    }
+
+    #[test]
+    fn parse_config_diff() {
+        let cli = Cli::parse_from(["insilo", "config", "diff"]);
+        match cli.command {
+            Command::Config(a) => match a.subcommand {
+                ConfigSubcommand::Diff { config } => assert!(config.is_none()),
+                other => panic!("expected Diff, got {other:?}"),
             },
             _ => panic!("expected Config"),
         }

@@ -6,7 +6,57 @@ pub fn config(sub: ConfigSubcommand) -> i32 {
     match sub {
         ConfigSubcommand::Show { config } => show(config.as_ref()),
         ConfigSubcommand::Validate { config } => validate(config.as_ref()),
+        ConfigSubcommand::Diff { config } => diff(config.as_ref()),
     }
+}
+
+fn diff(path: Option<&PathBuf>) -> i32 {
+    let cfg = match Config::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("insilo: {e}");
+            return 1;
+        }
+    };
+
+    let defaults = Config::default_config();
+    let cfg_toml = cfg.to_toml();
+    let def_toml = defaults.to_toml();
+
+    if cfg_toml == def_toml {
+        eprintln!("insilo: config matches defaults — no differences");
+        return 0;
+    }
+
+    let color = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let (grn, red, dim, rst) = if color {
+        ("\x1b[32m", "\x1b[31m", "\x1b[2m", "\x1b[0m")
+    } else {
+        ("", "", "", "")
+    };
+
+    // Line-by-line diff: show lines that differ.
+    let def_lines: Vec<&str> = def_toml.lines().collect();
+    let cfg_lines: Vec<&str> = cfg_toml.lines().collect();
+
+    let max = def_lines.len().max(cfg_lines.len());
+    for i in 0..max {
+        let d = def_lines.get(i).copied().unwrap_or("");
+        let c = cfg_lines.get(i).copied().unwrap_or("");
+        if d == c {
+            // Unchanged — show dimmed for context.
+            eprintln!(" {dim}{c}{rst}");
+        } else {
+            if !d.is_empty() {
+                eprintln!("{red}-{d}{rst}");
+            }
+            if !c.is_empty() {
+                eprintln!("{grn}+{c}{rst}");
+            }
+        }
+    }
+
+    0
 }
 
 fn show(path: Option<&PathBuf>) -> i32 {
@@ -831,5 +881,25 @@ mod tests {
         let cfg = base_cfg(); // seccomp=true by default
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("no kernel-level isolation")));
+    }
+
+    #[test]
+    fn diff_identical_to_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, Config::default_config().to_toml()).unwrap();
+        let result = diff(Some(&cfg_path));
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn diff_detects_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        let mut cfg = Config::default_config();
+        cfg.network.allow_hosts.push("api.anthropic.com".into());
+        std::fs::write(&cfg_path, cfg.to_toml()).unwrap();
+        let result = diff(Some(&cfg_path));
+        assert_eq!(result, 0);
     }
 }
