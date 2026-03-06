@@ -2,6 +2,8 @@
 name = "insilo-proxy"
 version = "0.1.0"
 edition = "2021"
+description = "HTTP MITM proxy with three-zone model, DNS filter, and secret substitution for insilo"
+license = "Apache-2.0"
 
 [dependencies]
 thiserror.workspace    = true
