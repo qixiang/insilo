@@ -48,7 +48,22 @@ Run `insilo doctor` to check your system's compatibility.
 ```bash
 cargo build              # debug build
 cargo build --release    # release build (recommended)
-cargo install --path insilo  # install to ~/.cargo/bin
+```
+
+### Install
+
+```bash
+cargo install --path insilo       # installs insilo to ~/.cargo/bin
+cargo install --path insilo-gate  # installs insilo-gate (required for MCP gate)
+```
+
+Or use the Makefile:
+
+```bash
+make install             # both binaries
+make man                 # generate man pages in man/
+make completions         # generate shell completions in completions/
+make ci                  # fmt-check + clippy + test
 ```
 
 ---
@@ -56,7 +71,7 @@ cargo install --path insilo  # install to ~/.cargo/bin
 ## Testing
 
 ```bash
-cargo test               # full suite (452 tests, ~1s)
+cargo test               # full suite (475 tests, ~1s)
 cargo test -p insilo-proxy # proxy/DNS tests only
 cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 ```

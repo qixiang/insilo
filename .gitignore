@@ -1,5 +1,6 @@
 /target/
 /man/
+/completions/
 # Runtime log files written by insilo during sandbox sessions
 insilo-proxy.jsonl
 insilo-gate.jsonl
