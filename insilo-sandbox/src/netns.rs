@@ -75,7 +75,10 @@ fn raise_ambient_cap_net_admin() -> Result<(), SandboxError> {
 
     unsafe {
         // ── Step 1: read current capability sets ─────────────────────────────
-        let mut hdr = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+        let mut hdr = CapHeader {
+            version: LINUX_CAPABILITY_VERSION_3,
+            pid: 0,
+        };
         let mut data = [CapData::default(); 2];
 
         if capget(&mut hdr, data.as_mut_ptr()) != 0 {
@@ -178,12 +181,28 @@ impl NetnsSetup {
         run_tool(
             "ip",
             &[
-                "link", "add", &self.veth_host, "type", "veth", "peer", "name", &self.veth_sand,
+                "link",
+                "add",
+                &self.veth_host,
+                "type",
+                "veth",
+                "peer",
+                "name",
+                &self.veth_sand,
             ],
         )?;
 
         // Move the sand end into the child's network namespace.
-        run_tool("ip", &["link", "set", &self.veth_sand, "netns", &child_pid.to_string()])?;
+        run_tool(
+            "ip",
+            &[
+                "link",
+                "set",
+                &self.veth_sand,
+                "netns",
+                &child_pid.to_string(),
+            ],
+        )?;
 
         // Bring up the host end.
         run_tool("ip", &["link", "set", &self.veth_host, "up"])?;
@@ -204,7 +223,9 @@ impl NetnsSetup {
         let subnet = self.sandbox_subnet();
         if let Err(e) = run_tool(
             "ip",
-            &["rule", "add", "to", &subnet, "lookup", "main", "priority", "100"],
+            &[
+                "rule", "add", "to", &subnet, "lookup", "main", "priority", "100",
+            ],
         ) {
             // Non-fatal: rule may already exist if a previous sandbox crashed.
             warn!("ip rule add (sandbox subnet bypass): {e}");
@@ -232,7 +253,10 @@ impl NetnsSetup {
         run_tool("ip", &["addr", "add", &cidr, "dev", &self.veth_sand])?;
 
         // Default route via the host.
-        run_tool("ip", &["route", "add", "default", "via", &self.host_ip.to_string()])?;
+        run_tool(
+            "ip",
+            &["route", "add", "default", "via", &self.host_ip.to_string()],
+        )?;
 
         debug!(ip = %self.sand_ip, iface = %self.veth_sand, "child veth configured");
 
@@ -276,9 +300,12 @@ impl NetnsSetup {
         }
         // Remove the policy-routing bypass rule added in setup_parent_side.
         let subnet = self.sandbox_subnet();
-        if let Err(e) =
-            run_tool("ip", &["rule", "del", "to", &subnet, "lookup", "main", "priority", "100"])
-        {
+        if let Err(e) = run_tool(
+            "ip",
+            &[
+                "rule", "del", "to", &subnet, "lookup", "main", "priority", "100",
+            ],
+        ) {
             warn!("ip rule del (sandbox subnet bypass): {e}");
         }
     }
@@ -288,7 +315,9 @@ impl NetnsSetup {
     fn sandbox_subnet(&self) -> String {
         let ip = u32::from(self.host_ip);
         // Build a prefix mask and AND it with the host IP to get the network address.
-        let mask = (!0u32).checked_shl((32 - self.prefix_len) as u32).unwrap_or(0);
+        let mask = (!0u32)
+            .checked_shl((32 - self.prefix_len) as u32)
+            .unwrap_or(0);
         let network = Ipv4Addr::from(ip & mask);
         format!("{network}/{}", self.prefix_len)
     }

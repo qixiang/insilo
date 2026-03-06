@@ -14,7 +14,7 @@ pub struct Cli {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Run a command inside the sandbox
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Write a default insilo.toml to the current directory (or specified path)
     Init(InitArgs),
     /// Show or validate configuration
@@ -515,8 +515,18 @@ mod tests {
     #[test]
     fn parse_log_with_options() {
         let cli = Cli::parse_from([
-            "insilo", "log", "--workspace", "/tmp/ws", "--last", "10",
-            "--source", "proxy", "--since", "5m", "--json", "--count",
+            "insilo",
+            "log",
+            "--workspace",
+            "/tmp/ws",
+            "--last",
+            "10",
+            "--source",
+            "proxy",
+            "--since",
+            "5m",
+            "--json",
+            "--count",
         ]);
         match cli.command {
             Command::Log(args) => {
@@ -558,15 +568,25 @@ mod tests {
     #[test]
     fn parse_run_with_secret() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--secret", "ANTHROPIC_API_KEY=sk-ant-test",
-            "--secret", "OPENAI_API_KEY=sk-openai-test",
-            "--", "claude",
+            "insilo",
+            "run",
+            "--secret",
+            "ANTHROPIC_API_KEY=sk-ant-test",
+            "--secret",
+            "OPENAI_API_KEY=sk-openai-test",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.cmd, vec!["claude"]);
-                assert_eq!(args.secret, vec!["ANTHROPIC_API_KEY=sk-ant-test", "OPENAI_API_KEY=sk-openai-test"]);
+                assert_eq!(
+                    args.secret,
+                    vec![
+                        "ANTHROPIC_API_KEY=sk-ant-test",
+                        "OPENAI_API_KEY=sk-openai-test"
+                    ]
+                );
             }
             _ => panic!("expected Run"),
         }
@@ -602,11 +622,15 @@ mod tests {
     #[test]
     fn parse_run_with_allow_and_no_zone2() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--allow", "api.anthropic.com",
-            "--allow", "api.openai.com",
+            "insilo",
+            "run",
+            "--allow",
+            "api.anthropic.com",
+            "--allow",
+            "api.openai.com",
             "--no-zone2",
-            "--", "claude",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
@@ -620,10 +644,14 @@ mod tests {
     #[test]
     fn parse_run_with_zone2_allow() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--zone2-allow", "pypi.org",
-            "--zone2-allow", "docs.python.org",
-            "--", "claude",
+            "insilo",
+            "run",
+            "--zone2-allow",
+            "pypi.org",
+            "--zone2-allow",
+            "docs.python.org",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
@@ -660,10 +688,14 @@ mod tests {
     #[test]
     fn parse_run_env_flag() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--env", "EDITOR=nano",
-            "--env", "PAGER=less",
-            "--", "claude",
+            "insilo",
+            "run",
+            "--env",
+            "EDITOR=nano",
+            "--env",
+            "PAGER=less",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
@@ -676,10 +708,14 @@ mod tests {
     #[test]
     fn parse_run_inherit_env_flag() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--inherit-env", "LANG",
-            "--inherit-env", "TERM",
-            "--", "claude",
+            "insilo",
+            "run",
+            "--inherit-env",
+            "LANG",
+            "--inherit-env",
+            "TERM",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
@@ -702,7 +738,14 @@ mod tests {
 
     #[test]
     fn parse_run_with_workspace() {
-        let cli = Cli::parse_from(["insilo", "run", "--workspace", "/tmp/myproject", "--", "claude"]);
+        let cli = Cli::parse_from([
+            "insilo",
+            "run",
+            "--workspace",
+            "/tmp/myproject",
+            "--",
+            "claude",
+        ]);
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.workspace.unwrap().to_str().unwrap(), "/tmp/myproject");
@@ -785,8 +828,7 @@ mod tests {
 
     #[test]
     fn parse_config_validate_with_file() {
-        let cli =
-            Cli::parse_from(["insilo", "config", "validate", "--config", "/tmp/insilo.toml"]);
+        let cli = Cli::parse_from(["insilo", "config", "validate", "--config", "/tmp/insilo.toml"]);
         match cli.command {
             Command::Config(a) => match a.subcommand {
                 ConfigSubcommand::Validate { config } => {
@@ -827,7 +869,16 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "gate", "log"]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Log { workspace, last, follow, decision, action, since, json, count } => {
+                GateSubcommand::Log {
+                    workspace,
+                    last,
+                    follow,
+                    decision,
+                    action,
+                    since,
+                    json,
+                    count,
+                } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(!follow);
@@ -846,11 +897,23 @@ mod tests {
     #[test]
     fn parse_gate_log_with_options() {
         let cli = Cli::parse_from([
-            "insilo", "gate", "log", "--workspace", "/tmp/ws", "--last", "20", "--follow",
+            "insilo",
+            "gate",
+            "log",
+            "--workspace",
+            "/tmp/ws",
+            "--last",
+            "20",
+            "--follow",
         ]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Log { workspace, last, follow, .. } => {
+                GateSubcommand::Log {
+                    workspace,
+                    last,
+                    follow,
+                    ..
+                } => {
                     assert_eq!(workspace, std::path::PathBuf::from("/tmp/ws"));
                     assert_eq!(last, Some(20));
                     assert!(follow);
@@ -864,11 +927,19 @@ mod tests {
     #[test]
     fn parse_gate_log_filters() {
         let cli = Cli::parse_from([
-            "insilo", "gate", "log", "--decision", "denied", "--action", "bash",
+            "insilo",
+            "gate",
+            "log",
+            "--decision",
+            "denied",
+            "--action",
+            "bash",
         ]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Log { decision, action, .. } => {
+                GateSubcommand::Log {
+                    decision, action, ..
+                } => {
                     assert_eq!(decision.as_deref(), Some("denied"));
                     assert_eq!(action.as_deref(), Some("bash"));
                 }
@@ -911,7 +982,11 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "gate", "stats"]);
         match cli.command {
             Command::Gate(a) => match a.subcommand {
-                GateSubcommand::Stats { workspace, since, json } => {
+                GateSubcommand::Stats {
+                    workspace,
+                    since,
+                    json,
+                } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(since.is_none());
                     assert!(!json);
@@ -927,7 +1002,21 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "log"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, reason, since, follow, json, count } => {
+                ProxySubcommand::Log {
+                    workspace,
+                    last,
+                    zone,
+                    blocked,
+                    host,
+                    path,
+                    method,
+                    status,
+                    reason,
+                    since,
+                    follow,
+                    json,
+                    count,
+                } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
                     assert!(zone.is_none());
@@ -951,11 +1040,23 @@ mod tests {
     #[test]
     fn parse_proxy_log_with_options() {
         let cli = Cli::parse_from([
-            "insilo", "proxy", "log", "--zone", "1", "--last", "5", "--blocked",
+            "insilo",
+            "proxy",
+            "log",
+            "--zone",
+            "1",
+            "--last",
+            "5",
+            "--blocked",
         ]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Log { zone, last, blocked, .. } => {
+                ProxySubcommand::Log {
+                    zone,
+                    last,
+                    blocked,
+                    ..
+                } => {
                     assert_eq!(zone, Some(1u8));
                     assert_eq!(last, Some(5));
                     assert!(blocked);
@@ -997,7 +1098,11 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "proxy", "stats"]);
         match cli.command {
             Command::Proxy(a) => match a.subcommand {
-                ProxySubcommand::Stats { workspace, since, json } => {
+                ProxySubcommand::Stats {
+                    workspace,
+                    since,
+                    json,
+                } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(since.is_none());
                     assert!(!json);
@@ -1223,17 +1328,24 @@ mod tests {
     #[test]
     fn parse_run_read_only_flag() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--read-only", "/usr/share/docs",
-            "--read-only", "/opt/reference",
-            "--", "claude",
+            "insilo",
+            "run",
+            "--read-only",
+            "/usr/share/docs",
+            "--read-only",
+            "/opt/reference",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
-                assert_eq!(args.read_only, vec![
-                    std::path::PathBuf::from("/usr/share/docs"),
-                    std::path::PathBuf::from("/opt/reference"),
-                ]);
+                assert_eq!(
+                    args.read_only,
+                    vec![
+                        std::path::PathBuf::from("/usr/share/docs"),
+                        std::path::PathBuf::from("/opt/reference"),
+                    ]
+                );
             }
             _ => panic!("expected Run"),
         }
@@ -1242,16 +1354,26 @@ mod tests {
     #[test]
     fn parse_run_zone1_path_rule() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--zone1-path-rule", "api.anthropic.com:/v1/messages,/v1/models",
-            "--zone1-path-rule", "api.openai.com:/v1/chat/completions",
-            "--", "claude",
+            "insilo",
+            "run",
+            "--zone1-path-rule",
+            "api.anthropic.com:/v1/messages,/v1/models",
+            "--zone1-path-rule",
+            "api.openai.com:/v1/chat/completions",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.zone1_path_rule.len(), 2);
-                assert_eq!(args.zone1_path_rule[0], "api.anthropic.com:/v1/messages,/v1/models");
-                assert_eq!(args.zone1_path_rule[1], "api.openai.com:/v1/chat/completions");
+                assert_eq!(
+                    args.zone1_path_rule[0],
+                    "api.anthropic.com:/v1/messages,/v1/models"
+                );
+                assert_eq!(
+                    args.zone1_path_rule[1],
+                    "api.openai.com:/v1/chat/completions"
+                );
             }
             _ => panic!("expected Run"),
         }
@@ -1260,10 +1382,14 @@ mod tests {
     #[test]
     fn parse_run_deny_flag() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--deny", "evil.com",
-            "--deny", "sketchy.io",
-            "--", "claude",
+            "insilo",
+            "run",
+            "--deny",
+            "evil.com",
+            "--deny",
+            "sketchy.io",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
@@ -1287,17 +1413,24 @@ mod tests {
     #[test]
     fn parse_run_write_flag() {
         let cli = Cli::parse_from([
-            "insilo", "run",
-            "--write", "/tmp/output",
-            "--write", "/var/cache/myapp",
-            "--", "claude",
+            "insilo",
+            "run",
+            "--write",
+            "/tmp/output",
+            "--write",
+            "/var/cache/myapp",
+            "--",
+            "claude",
         ]);
         match cli.command {
             Command::Run(args) => {
-                assert_eq!(args.extra_rw, vec![
-                    std::path::PathBuf::from("/tmp/output"),
-                    std::path::PathBuf::from("/var/cache/myapp"),
-                ]);
+                assert_eq!(
+                    args.extra_rw,
+                    vec![
+                        std::path::PathBuf::from("/tmp/output"),
+                        std::path::PathBuf::from("/var/cache/myapp"),
+                    ]
+                );
             }
             _ => panic!("expected Run"),
         }
@@ -1421,7 +1554,14 @@ mod tests {
 
     #[test]
     fn parse_run_zone2_max_bytes() {
-        let cli = Cli::parse_from(["insilo", "run", "--zone2-max-bytes", "52428800", "--", "claude"]);
+        let cli = Cli::parse_from([
+            "insilo",
+            "run",
+            "--zone2-max-bytes",
+            "52428800",
+            "--",
+            "claude",
+        ]);
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.zone2_max_bytes, Some(52428800));

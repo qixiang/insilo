@@ -43,7 +43,13 @@ pub struct ZoneClassifier {
 
 impl ZoneClassifier {
     pub fn new(allow_hosts: Vec<String>, zone2_enabled: bool) -> Self {
-        Self { allow_hosts, zone1_path_rules: Vec::new(), zone2_enabled, zone2_allow_domains: Vec::new(), blocked_hosts: Vec::new() }
+        Self {
+            allow_hosts,
+            zone1_path_rules: Vec::new(),
+            zone2_enabled,
+            zone2_allow_domains: Vec::new(),
+            blocked_hosts: Vec::new(),
+        }
     }
 
     /// Set the list of explicitly blocked hostnames.
@@ -80,7 +86,10 @@ impl ZoneClassifier {
     pub fn classify_host(&self, host: &str) -> Zone {
         // IPv6 bracket notation: [addr] or [addr]:port — extract addr.
         let host = if host.starts_with('[') {
-            host.trim_start_matches('[').split(']').next().unwrap_or(host)
+            host.trim_start_matches('[')
+                .split(']')
+                .next()
+                .unwrap_or(host)
         } else if host.contains(':') {
             // Could be bare IPv6 (::1, fe80::1) or IPv4+port (1.2.3.4:80) or hostname+port.
             // Try parsing the whole string as an IP first.
@@ -183,11 +192,17 @@ impl ZoneClassifier {
     /// match.  The caller is responsible for blocking the request.
     pub fn is_zone1_path_allowed(&self, host: &str, path: &str) -> bool {
         let lower_host = host.to_ascii_lowercase();
-        let rule = self.zone1_path_rules.iter().find(|r| r.host.to_ascii_lowercase() == lower_host);
+        let rule = self
+            .zone1_path_rules
+            .iter()
+            .find(|r| r.host.to_ascii_lowercase() == lower_host);
         match rule {
             None => true,
             Some(r) if r.paths.is_empty() => true,
-            Some(r) => r.paths.iter().any(|prefix| path.starts_with(prefix.as_str())),
+            Some(r) => r
+                .paths
+                .iter()
+                .any(|prefix| path.starts_with(prefix.as_str())),
         }
     }
 
@@ -337,7 +352,7 @@ mod tests {
     fn zone2_allowlist_subdomain_allowed() {
         let c = classifier_with_z2_domains(&["pypi.org"]);
         assert_eq!(c.classify_host("files.pythonhosted.org"), Zone::Zone3); // different domain
-        // subdomain of listed entry IS allowed
+                                                                            // subdomain of listed entry IS allowed
         let c2 = classifier_with_z2_domains(&["python.org"]);
         assert_eq!(c2.classify_host("docs.python.org"), Zone::Zone2);
     }
@@ -406,8 +421,8 @@ mod tests {
 
     #[test]
     fn blocked_host_overrides_zone2() {
-        let c = ZoneClassifier::new(vec![], true)
-            .with_blocked_hosts(vec!["example.com".to_string()]);
+        let c =
+            ZoneClassifier::new(vec![], true).with_blocked_hosts(vec!["example.com".to_string()]);
         assert_eq!(c.classify_host("example.com"), Zone::Zone3);
         // Other hosts still reach Zone 2.
         assert_eq!(c.classify_host("other.com"), Zone::Zone2);
@@ -415,16 +430,14 @@ mod tests {
 
     #[test]
     fn blocked_host_case_insensitive() {
-        let c = ZoneClassifier::new(vec![], true)
-            .with_blocked_hosts(vec!["Evil.COM".to_string()]);
+        let c = ZoneClassifier::new(vec![], true).with_blocked_hosts(vec!["Evil.COM".to_string()]);
         assert_eq!(c.classify_host("evil.com"), Zone::Zone3);
         assert_eq!(c.classify_host("EVIL.COM"), Zone::Zone3);
     }
 
     #[test]
     fn empty_blocked_hosts_has_no_effect() {
-        let c = ZoneClassifier::new(vec![], true)
-            .with_blocked_hosts(vec![]);
+        let c = ZoneClassifier::new(vec![], true).with_blocked_hosts(vec![]);
         assert_eq!(c.classify_host("example.com"), Zone::Zone2);
     }
 
@@ -442,10 +455,7 @@ mod tests {
 
     // ── Zone 1 path rule tests ────────────────────────────────────────────────
 
-    fn classifier_with_path_rules(
-        hosts: &[&str],
-        rules: &[(&str, &[&str])],
-    ) -> ZoneClassifier {
+    fn classifier_with_path_rules(hosts: &[&str], rules: &[(&str, &[&str])]) -> ZoneClassifier {
         let path_rules = rules
             .iter()
             .map(|(host, paths)| Zone1PathRule {
@@ -468,10 +478,7 @@ mod tests {
     #[test]
     fn zone1_path_empty_paths_allows_all() {
         // Rule exists but paths list is empty → treated as all allowed.
-        let c = classifier_with_path_rules(
-            &["api.anthropic.com"],
-            &[("api.anthropic.com", &[])],
-        );
+        let c = classifier_with_path_rules(&["api.anthropic.com"], &[("api.anthropic.com", &[])]);
         assert!(c.is_zone1_path_allowed("api.anthropic.com", "/v1/messages"));
         assert!(c.is_zone1_path_allowed("api.anthropic.com", "/admin"));
     }

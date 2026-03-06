@@ -25,8 +25,8 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -35,15 +35,15 @@ use anyhow::Result;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind},
     execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use ratatui::{
-    Frame, Terminal,
     backend::CrosstermBackend,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, List, ListItem, Paragraph, Wrap},
+    Frame, Terminal,
 };
 
 use crate::{PendingRequest, SharedQueue};
@@ -86,7 +86,12 @@ struct App {
 
 impl App {
     fn new(queue: SharedQueue, timeout: Option<Duration>) -> Self {
-        Self { queue, selected: 0, detail_scroll: 0, timeout }
+        Self {
+            queue,
+            selected: 0,
+            detail_scroll: 0,
+            timeout,
+        }
     }
 
     fn queue_len(&self) -> usize {
@@ -249,11 +254,13 @@ fn render_idle(f: &mut Frame, area: Rect) {
         rows[1],
     );
     f.render_widget(
-        Paragraph::new(
-            "The agent must call gate(action, details) before each significant action.",
-        )
-        .style(Style::default().fg(Color::DarkGray).add_modifier(Modifier::DIM))
-        .alignment(Alignment::Center),
+        Paragraph::new("The agent must call gate(action, details) before each significant action.")
+            .style(
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::DIM),
+            )
+            .alignment(Alignment::Center),
         rows[2],
     );
 }
@@ -293,7 +300,9 @@ fn render_queue(
             let marker = if focused { "▸ " } else { "  " };
 
             let action_style = if focused {
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::White)
             };
@@ -312,7 +321,11 @@ fn render_queue(
                 Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
-                    .fg(if focused { Color::Yellow } else { Color::DarkGray })
+                    .fg(if focused {
+                        Color::Yellow
+                    } else {
+                        Color::DarkGray
+                    })
                     .add_modifier(Modifier::DIM)
             };
 
@@ -371,7 +384,9 @@ fn render_queue(
         Paragraph::new(Line::from(vec![
             Span::styled(
                 " y/⏎ ",
-                Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw("Approve   "),
             Span::styled(
@@ -431,7 +446,10 @@ mod tests {
         let arrived = Instant::now() - Duration::from_secs(5);
         let (label, urgent) = format_remaining(Duration::from_secs(30), arrived);
         let secs = parse_remaining_secs(&label);
-        assert!((24..=25).contains(&secs), "expected ~25s remaining, got {label}");
+        assert!(
+            (24..=25).contains(&secs),
+            "expected ~25s remaining, got {label}"
+        );
         assert!(!urgent);
     }
 
@@ -441,7 +459,10 @@ mod tests {
         let arrived = Instant::now() - Duration::from_secs(25);
         let (label, urgent) = format_remaining(Duration::from_secs(30), arrived);
         let secs = parse_remaining_secs(&label);
-        assert!((4..=5).contains(&secs), "expected ~5s remaining, got {label}");
+        assert!(
+            (4..=5).contains(&secs),
+            "expected ~5s remaining, got {label}"
+        );
         assert!(urgent);
     }
 

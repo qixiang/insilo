@@ -19,7 +19,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::zone::Zone;
 
@@ -32,8 +32,13 @@ pub struct AccessLog {
 impl AccessLog {
     /// Open (or create) the access log at `path` in append mode.
     pub fn open(path: &Path) -> std::io::Result<Self> {
-        let file = fs::OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Self { file: Arc::new(Mutex::new(file)) })
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        Ok(Self {
+            file: Arc::new(Mutex::new(file)),
+        })
     }
 
     /// Write one JSONL entry to the log.
@@ -46,6 +51,7 @@ impl AccessLog {
     }
 
     /// Convenience: log a completed (non-blocked) request.
+    #[allow(clippy::too_many_arguments)]
     pub fn write_request(
         &self,
         zone: Zone,
@@ -100,7 +106,10 @@ fn zone_num(zone: Zone) -> u8 {
 }
 
 pub fn now_ts() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 pub fn elapsed_ms(start: Instant) -> u64 {
@@ -115,7 +124,15 @@ mod tests {
     fn write_request_produces_valid_jsonl() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let log = AccessLog::open(tmp.path()).unwrap();
-        log.write_request(Zone::Zone1, "GET", "api.example.com", "/v1/chat", 200, 1234, Instant::now());
+        log.write_request(
+            Zone::Zone1,
+            "GET",
+            "api.example.com",
+            "/v1/chat",
+            200,
+            1234,
+            Instant::now(),
+        );
         let content = std::fs::read_to_string(tmp.path()).unwrap();
         let entry: Value = serde_json::from_str(content.trim()).unwrap();
         assert_eq!(entry["zone"], 1);
@@ -133,7 +150,14 @@ mod tests {
     fn write_blocked_sets_blocked_true() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let log = AccessLog::open(tmp.path()).unwrap();
-        log.write_blocked(Zone::Zone3, "GET", "169.254.169.254", "/latest/meta-data", "zone3_blocked", Instant::now());
+        log.write_blocked(
+            Zone::Zone3,
+            "GET",
+            "169.254.169.254",
+            "/latest/meta-data",
+            "zone3_blocked",
+            Instant::now(),
+        );
         let content = std::fs::read_to_string(tmp.path()).unwrap();
         let entry: Value = serde_json::from_str(content.trim()).unwrap();
         assert_eq!(entry["zone"], 3);
@@ -148,7 +172,14 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let log = AccessLog::open(tmp.path()).unwrap();
         log.write_request(Zone::Zone2, "GET", "a.com", "/", 200, 10, Instant::now());
-        log.write_blocked(Zone::Zone3, "GET", "10.0.0.1", "/", "zone3_blocked", Instant::now());
+        log.write_blocked(
+            Zone::Zone3,
+            "GET",
+            "10.0.0.1",
+            "/",
+            "zone3_blocked",
+            Instant::now(),
+        );
         let content = std::fs::read_to_string(tmp.path()).unwrap();
         let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(lines.len(), 2);

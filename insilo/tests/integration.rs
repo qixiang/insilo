@@ -31,7 +31,10 @@ fn version_flag() {
         .expect("failed to run insilo");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.starts_with("insilo "), "expected version string, got: {stdout}");
+    assert!(
+        stdout.starts_with("insilo "),
+        "expected version string, got: {stdout}"
+    );
 }
 
 // ── insilo --help ─────────────────────────────────────────────────────────────
@@ -221,11 +224,15 @@ fn run_dry_run() {
 fn run_dry_run_with_overrides() {
     let output = Command::new(insilo_bin())
         .args([
-            "run", "--dry-run",
-            "--allow", "api.example.com",
+            "run",
+            "--dry-run",
+            "--allow",
+            "api.example.com",
             "--no-zone2",
-            "--secret", "MY_KEY=test123",
-            "--", "echo",
+            "--secret",
+            "MY_KEY=test123",
+            "--",
+            "echo",
         ])
         .output()
         .expect("failed to run insilo");
@@ -298,7 +305,10 @@ fn no_color_env_disables_ansi() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     // Should not contain ANSI escape codes.
-    assert!(!stdout.contains("\x1b["), "output contains ANSI codes despite NO_COLOR");
+    assert!(
+        !stdout.contains("\x1b["),
+        "output contains ANSI codes despite NO_COLOR"
+    );
 }
 
 // ── insilo run without command ────────────────────────────────────────────────

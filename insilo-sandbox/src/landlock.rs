@@ -6,10 +6,16 @@ use crate::error::SandboxError;
 
 /// Read-only base paths always granted to the agent.
 const DEFAULT_RO: &[&str] = &[
-    "/usr", "/lib", "/lib64", "/etc", "/proc", "/dev", "/tmp", "/run",
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/etc",
+    "/proc",
+    "/dev",
+    "/tmp",
+    "/run",
     "/sys/kernel/mm/transparent_hugepage", // common benign reads
 ];
-
 
 #[derive(Debug, Clone)]
 pub struct LandlockConfig {
@@ -40,8 +46,8 @@ impl LandlockConfig {
 /// the function logs a warning and returns `Ok(())` so the process still runs.
 pub fn apply(cfg: &LandlockConfig) -> Result<(), SandboxError> {
     use landlock::{
-        Access, AccessFs, ABI, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
-        RulesetStatus,
+        Access, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr,
+        RulesetStatus, ABI,
     };
 
     let abi = ABI::V3;
@@ -74,10 +80,13 @@ pub fn apply(cfg: &LandlockConfig) -> Result<(), SandboxError> {
 
     // Read-write workspace + extra rw paths
     let rw_access = AccessFs::from_all(abi);
-    let workspace = cfg.workspace.canonicalize().unwrap_or_else(|_| cfg.workspace.clone());
+    let workspace = cfg
+        .workspace
+        .canonicalize()
+        .unwrap_or_else(|_| cfg.workspace.clone());
 
-    let rw_iter = std::iter::once(workspace.as_path())
-        .chain(cfg.rw_paths.iter().map(PathBuf::as_path));
+    let rw_iter =
+        std::iter::once(workspace.as_path()).chain(cfg.rw_paths.iter().map(PathBuf::as_path));
     for path in rw_iter {
         if !path.exists() {
             debug!("landlock: skipping non-existent rw path {:?}", path);
@@ -168,11 +177,8 @@ mod tests {
             }
             nix::unistd::ForkResult::Parent { child } => {
                 let ws = nix::sys::wait::waitpid(child, None).unwrap();
-                match ws {
-                    nix::sys::wait::WaitStatus::Exited(_, code) => {
-                        assert_ne!(code, 2, "write outside workspace succeeded under Landlock");
-                    }
-                    _ => {}
+                if let nix::sys::wait::WaitStatus::Exited(_, code) = ws {
+                    assert_ne!(code, 2, "write outside workspace succeeded under Landlock");
                 }
             }
         }

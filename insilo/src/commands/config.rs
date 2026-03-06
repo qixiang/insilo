@@ -81,7 +81,10 @@ fn explain(path: Option<&PathBuf>) -> i32 {
 
     // Filesystem.
     println!("{bold}Filesystem{rst}");
-    println!("  The agent has read-write access to: {bold}{}{rst}", cfg.sandbox.workspace.display());
+    println!(
+        "  The agent has read-write access to: {bold}{}{rst}",
+        cfg.sandbox.workspace.display()
+    );
     if !cfg.sandbox.rw_paths.is_empty() {
         for p in &cfg.sandbox.rw_paths {
             println!("  Additional read-write: {}", p.display());
@@ -99,12 +102,17 @@ fn explain(path: Option<&PathBuf>) -> i32 {
     // Network.
     println!("{bold}Network{rst}");
     if cfg.network.allow_hosts.is_empty() {
-        println!("  {bold}No Zone 1 hosts configured{rst} — the agent cannot call any external APIs.");
+        println!(
+            "  {bold}No Zone 1 hosts configured{rst} — the agent cannot call any external APIs."
+        );
         println!("  {dim}Secrets in [secrets] will never be injected.{rst}");
     } else {
         println!("  Zone 1 (full access + secret injection):");
         for host in &cfg.network.allow_hosts {
-            let rules: Vec<&str> = cfg.network.zone1_path_rules.iter()
+            let rules: Vec<&str> = cfg
+                .network
+                .zone1_path_rules
+                .iter()
                 .filter(|r| r.host == *host)
                 .flat_map(|r| r.paths.iter().map(String::as_str))
                 .collect();
@@ -118,7 +126,10 @@ fn explain(path: Option<&PathBuf>) -> i32 {
     if cfg.network.zone2_enabled {
         let mut restrictions: Vec<String> = Vec::new();
         if !cfg.network.zone2_allow_domains.is_empty() {
-            restrictions.push(format!("restricted to {} domain(s)", cfg.network.zone2_allow_domains.len()));
+            restrictions.push(format!(
+                "restricted to {} domain(s)",
+                cfg.network.zone2_allow_domains.len()
+            ));
         }
         if let Some(n) = cfg.network.zone2_max_requests {
             restrictions.push(format!("max {n} requests"));
@@ -137,7 +148,10 @@ fn explain(path: Option<&PathBuf>) -> i32 {
         println!("  Zone 2 (public web): {bold}disabled{rst} — no web browsing allowed");
     }
     if !cfg.network.blocked_hosts.is_empty() {
-        println!("  Explicitly blocked: {}", cfg.network.blocked_hosts.join(", "));
+        println!(
+            "  Explicitly blocked: {}",
+            cfg.network.blocked_hosts.join(", ")
+        );
     }
     println!("  Zone 3 (internal IPs, localhost, metadata): always {bold}blocked{rst}");
     println!();
@@ -151,16 +165,35 @@ fn explain(path: Option<&PathBuf>) -> i32 {
         for key in cfg.secrets.keys() {
             println!("    • {key}  {dim}(injected via proxy for Zone 1 requests only){rst}");
         }
-        println!("  {dim}Real values never enter the sandbox; the proxy substitutes placeholders.{rst}");
+        println!(
+            "  {dim}Real values never enter the sandbox; the proxy substitutes placeholders.{rst}"
+        );
     }
     println!();
 
     // Kernel isolation.
     println!("{bold}Kernel Isolation{rst}");
-    println!("  Seccomp-BPF:       {}", if cfg.security.seccomp { "enabled" } else { "DISABLED" });
-    println!("  Network namespace: {}", if cfg.security.network_namespace { "enabled (all traffic forced through proxy)" } else { "disabled (proxy bypass possible)" });
+    println!(
+        "  Seccomp-BPF:       {}",
+        if cfg.security.seccomp {
+            "enabled"
+        } else {
+            "DISABLED"
+        }
+    );
+    println!(
+        "  Network namespace: {}",
+        if cfg.security.network_namespace {
+            "enabled (all traffic forced through proxy)"
+        } else {
+            "disabled (proxy bypass possible)"
+        }
+    );
     if !cfg.security.drop_capabilities.is_empty() {
-        println!("  Dropped capabilities: {}", cfg.security.drop_capabilities.join(", "));
+        println!(
+            "  Dropped capabilities: {}",
+            cfg.security.drop_capabilities.join(", ")
+        );
     }
     if let Some(ref t) = cfg.sandbox.timeout {
         println!("  Timeout: {t}");
@@ -174,14 +207,22 @@ fn explain(path: Option<&PathBuf>) -> i32 {
         if !cfg.gate.auto_approve.is_empty() {
             println!("  {} auto-approve rule(s):", cfg.gate.auto_approve.len());
             for r in &cfg.gate.auto_approve {
-                let pat = r.pattern.as_deref().map(|p| format!(" containing \"{p}\"")).unwrap_or_default();
+                let pat = r
+                    .pattern
+                    .as_deref()
+                    .map(|p| format!(" containing \"{p}\""))
+                    .unwrap_or_default();
                 println!("    • {}{pat}", r.action);
             }
         }
         if !cfg.gate.auto_deny.is_empty() {
             println!("  {} auto-deny rule(s):", cfg.gate.auto_deny.len());
             for r in &cfg.gate.auto_deny {
-                let pat = r.pattern.as_deref().map(|p| format!(" containing \"{p}\"")).unwrap_or_default();
+                let pat = r
+                    .pattern
+                    .as_deref()
+                    .map(|p| format!(" containing \"{p}\""))
+                    .unwrap_or_default();
                 println!("    • {}{pat}", r.action);
             }
         }
@@ -192,7 +233,11 @@ fn explain(path: Option<&PathBuf>) -> i32 {
             println!("  Rate limit: {r} calls/minute (excess auto-denied).");
         }
         if !cfg.gate.allowed_tools.is_empty() {
-            println!("  Only {} tool(s) allowed: {}", cfg.gate.allowed_tools.len(), cfg.gate.allowed_tools.join(", "));
+            println!(
+                "  Only {} tool(s) allowed: {}",
+                cfg.gate.allowed_tools.len(),
+                cfg.gate.allowed_tools.join(", ")
+            );
         }
     } else {
         println!("  Gate is {bold}disabled{rst} — the agent can use tools freely.");
@@ -263,7 +308,11 @@ fn validate(path: Option<&PathBuf>) -> i32 {
         eprintln!("insilo: {tag}: {}", issue.message);
     }
 
-    if has_error { 1 } else { 0 }
+    if has_error {
+        1
+    } else {
+        0
+    }
 }
 
 /// Run all validation checks against `cfg` and return a list of issues.
@@ -310,10 +359,7 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         if !p.exists() {
             issues.push(Issue {
                 severity: Severity::Warning,
-                message: format!(
-                    "sandbox.read_only_paths[{i}] {:?} does not exist",
-                    p
-                ),
+                message: format!("sandbox.read_only_paths[{i}] {:?} does not exist", p),
             });
         }
     }
@@ -331,7 +377,10 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         if crate::commands::gate::parse_since(t).is_none() {
             issues.push(Issue {
                 severity: Severity::Error,
-                message: format!("sandbox.timeout {:?} is not a valid duration — expected e.g. 30m, 2h, 90s", t),
+                message: format!(
+                    "sandbox.timeout {:?} is not a valid duration — expected e.g. 30m, 2h, 90s",
+                    t
+                ),
             });
         }
     }
@@ -341,7 +390,9 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     if cfg.gate.enabled && find_gate_binary().is_none() {
         issues.push(Issue {
             severity: Severity::Error,
-            message: "gate.enabled is true but insilo-gate binary not found alongside insilo or on PATH".into(),
+            message:
+                "gate.enabled is true but insilo-gate binary not found alongside insilo or on PATH"
+                    .into(),
         });
     }
 
@@ -357,7 +408,9 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         if rule.action.is_empty() {
             issues.push(Issue {
                 severity: Severity::Error,
-                message: format!("gate.auto_approve[{i}].action is empty — it would match every action"),
+                message: format!(
+                    "gate.auto_approve[{i}].action is empty — it would match every action"
+                ),
             });
         }
     }
@@ -365,7 +418,9 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         if rule.action.is_empty() {
             issues.push(Issue {
                 severity: Severity::Error,
-                message: format!("gate.auto_deny[{i}].action is empty — it would match every action"),
+                message: format!(
+                    "gate.auto_deny[{i}].action is empty — it would match every action"
+                ),
             });
         }
     }
@@ -402,7 +457,10 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     for approve in &cfg.gate.auto_approve {
         for deny in &cfg.gate.auto_deny {
             if approve.action == deny.action && approve.pattern == deny.pattern {
-                let pat = approve.pattern.as_deref().map_or(String::new(), |p| format!(" (pattern={p:?})"));
+                let pat = approve
+                    .pattern
+                    .as_deref()
+                    .map_or(String::new(), |p| format!(" (pattern={p:?})"));
                 issues.push(Issue {
                     severity: Severity::Warning,
                     message: format!(
@@ -461,13 +519,17 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     }
 
     // Zone 1 path rules: host must appear in allow_hosts (case-insensitive).
-    let allow_lower: Vec<String> =
-        cfg.network.allow_hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
+    let allow_lower: Vec<String> = cfg
+        .network
+        .allow_hosts
+        .iter()
+        .map(|h| h.to_ascii_lowercase())
+        .collect();
 
     // blocked_hosts that also appear in allow_hosts (blocked wins, probably unintentional).
     for blocked in &cfg.network.blocked_hosts {
         let b_lower = blocked.to_ascii_lowercase();
-        if allow_lower.iter().any(|h| *h == b_lower) {
+        if allow_lower.contains(&b_lower) {
             issues.push(Issue {
                 severity: Severity::Warning,
                 message: format!(
@@ -563,12 +625,19 @@ fn extract_env_var_refs(s: &str) -> Vec<String> {
     let mut vars = Vec::new();
     let mut chars = s.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch != '$' { continue; }
-        if chars.peek() == Some(&'$') { chars.next(); continue; }
+        if ch != '$' {
+            continue;
+        }
+        if chars.peek() == Some(&'$') {
+            chars.next();
+            continue;
+        }
         if chars.peek() == Some(&'{') {
             chars.next();
             let name: String = chars.by_ref().take_while(|c| *c != '}').collect();
-            if !name.is_empty() { vars.push(name); }
+            if !name.is_empty() {
+                vars.push(name);
+            }
         } else {
             let mut name = String::new();
             while let Some(&c) = chars.peek() {
@@ -579,7 +648,9 @@ fn extract_env_var_refs(s: &str) -> Vec<String> {
                     break;
                 }
             }
-            if !name.is_empty() { vars.push(name); }
+            if !name.is_empty() {
+                vars.push(name);
+            }
         }
     }
     vars
@@ -611,13 +682,30 @@ fn find_gate_binary() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
+    use crate::config::{
+        GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection,
+    };
     use std::collections::HashMap;
 
     fn base_cfg() -> Config {
         Config {
-            sandbox: SandboxSection { workspace: std::env::temp_dir(), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![], inherit_env: vec![] },
-            network: NetworkSection { zone2_enabled: true, allow_hosts: vec![], blocked_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
+            sandbox: SandboxSection {
+                workspace: std::env::temp_dir(),
+                name: None,
+                timeout: None,
+                read_only_paths: vec![],
+                rw_paths: vec![],
+                inherit_env: vec![],
+            },
+            network: NetworkSection {
+                zone2_enabled: true,
+                allow_hosts: vec![],
+                blocked_hosts: vec![],
+                zone1_path_rules: vec![],
+                zone2_allow_domains: vec![],
+                zone2_max_requests: None,
+                zone2_max_bytes: None,
+            },
             secrets: HashMap::new(),
             security: SecuritySection {
                 seccomp: true,
@@ -667,7 +755,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.sandbox.read_only_paths = vec![PathBuf::from("/nonexistent/ro/path/xyz")];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("read_only_paths")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("read_only_paths")));
     }
 
     #[test]
@@ -675,7 +765,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.sandbox.rw_paths = vec![PathBuf::from("/nonexistent/rw/path/xyz")];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("rw_paths")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("rw_paths")));
     }
 
     #[test]
@@ -697,7 +789,9 @@ mod tests {
         cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
         cfg.network.blocked_hosts = vec!["api.anthropic.com".into()];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("blocked_hosts")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("blocked_hosts")));
     }
 
     #[test]
@@ -714,29 +808,47 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.gate.max_calls_per_minute = Some(0);
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("max_calls_per_minute")));
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.severity == Severity::Warning
+                    && i.message.contains("max_calls_per_minute"))
+        );
     }
 
     #[test]
     fn empty_action_in_auto_approve_is_error() {
         let mut cfg = base_cfg();
-        cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "".into(), pattern: None }];
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "".into(),
+            pattern: None,
+        }];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("auto_approve")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Error && i.message.contains("auto_approve")));
     }
 
     #[test]
     fn empty_action_in_auto_deny_is_error() {
         let mut cfg = base_cfg();
-        cfg.gate.auto_deny = vec![GateAutoApproveRule { action: "".into(), pattern: None }];
+        cfg.gate.auto_deny = vec![GateAutoApproveRule {
+            action: "".into(),
+            pattern: None,
+        }];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("auto_deny")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Error && i.message.contains("auto_deny")));
     }
 
     #[test]
     fn duplicate_rule_in_approve_and_deny_is_warning() {
         let mut cfg = base_cfg();
-        let rule = GateAutoApproveRule { action: "read_file".into(), pattern: None };
+        let rule = GateAutoApproveRule {
+            action: "read_file".into(),
+            pattern: None,
+        };
         cfg.gate.auto_approve = vec![rule.clone()];
         cfg.gate.auto_deny = vec![rule];
         let issues = collect_issues(&cfg);
@@ -750,13 +862,19 @@ mod tests {
     #[test]
     fn same_action_different_pattern_not_flagged_as_duplicate() {
         let mut cfg = base_cfg();
-        cfg.gate.auto_approve =
-            vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("ls".into()) }];
-        cfg.gate.auto_deny =
-            vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("rm".into()) }];
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "bash".into(),
+            pattern: Some("ls".into()),
+        }];
+        cfg.gate.auto_deny = vec![GateAutoApproveRule {
+            action: "bash".into(),
+            pattern: Some("rm".into()),
+        }];
         // Different patterns → NOT a conflict.
         let issues = collect_issues(&cfg);
-        assert!(!issues.iter().any(|i| i.message.contains("auto_approve") && i.message.contains("auto_deny")));
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("auto_approve") && i.message.contains("auto_deny")));
     }
 
     #[test]
@@ -764,7 +882,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.network.allow_hosts = vec!["api.anthropic.com".into(), "api.anthropic.com".into()];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("allow_hosts")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("allow_hosts")));
     }
 
     #[test]
@@ -772,7 +892,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.security.drop_capabilities = vec!["CAP_NET_RAW".into(), "CAP_NET_RAW".into()];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("drop_capabilities")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("drop_capabilities")));
     }
 
     #[test]
@@ -780,7 +902,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.network.zone2_max_requests = Some(0);
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("zone2_max_requests")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("zone2_max_requests")));
     }
 
     #[test]
@@ -788,7 +912,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.network.zone2_max_bytes = Some(0);
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("zone2_max_bytes")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("zone2_max_bytes")));
     }
 
     #[test]
@@ -826,41 +952,67 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
         cfg.network.zone1_path_rules = vec![
-            Zone1PathRule { host: "api.anthropic.com".into(), paths: vec!["/v1".into()] },
-            Zone1PathRule { host: "api.anthropic.com".into(), paths: vec!["/v2".into()] },
+            Zone1PathRule {
+                host: "api.anthropic.com".into(),
+                paths: vec!["/v1".into()],
+            },
+            Zone1PathRule {
+                host: "api.anthropic.com".into(),
+                paths: vec!["/v2".into()],
+            },
         ];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("duplicate host")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("duplicate host")));
     }
 
     #[test]
     fn valid_glob_pattern_in_auto_approve_is_ok() {
         let mut cfg = base_cfg();
-        cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "read_file".into(), pattern: Some("/home/**/*.rs".into()) }];
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "read_file".into(),
+            pattern: Some("/home/**/*.rs".into()),
+        }];
         let issues = collect_issues(&cfg);
-        assert!(!issues.iter().any(|i| i.message.contains("auto_approve") && i.message.contains("pattern")));
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("auto_approve") && i.message.contains("pattern")));
     }
 
     #[test]
     fn invalid_glob_pattern_in_auto_approve_is_error() {
         let mut cfg = base_cfg();
-        cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "read_file".into(), pattern: Some("[invalid".into()) }];
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "read_file".into(),
+            pattern: Some("[invalid".into()),
+        }];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("auto_approve") && i.message.contains("pattern")));
+        assert!(issues.iter().any(|i| i.severity == Severity::Error
+            && i.message.contains("auto_approve")
+            && i.message.contains("pattern")));
     }
 
     #[test]
     fn invalid_glob_pattern_in_auto_deny_is_error() {
         let mut cfg = base_cfg();
-        cfg.gate.auto_deny = vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("[bad".into()) }];
+        cfg.gate.auto_deny = vec![GateAutoApproveRule {
+            action: "bash".into(),
+            pattern: Some("[bad".into()),
+        }];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("auto_deny") && i.message.contains("pattern")));
+        assert!(issues.iter().any(|i| i.severity == Severity::Error
+            && i.message.contains("auto_deny")
+            && i.message.contains("pattern")));
     }
 
     #[test]
     fn plain_substring_pattern_no_glob_chars_is_ok() {
         let mut cfg = base_cfg();
-        cfg.gate.auto_approve = vec![GateAutoApproveRule { action: "bash".into(), pattern: Some("ls /tmp".into()) }];
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "bash".into(),
+            pattern: Some("ls /tmp".into()),
+        }];
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("pattern")));
     }
@@ -870,7 +1022,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.gate.allowed_tools = vec!["read_file".into(), "".into()];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("allowed_tools[1]") && i.message.contains("empty")));
+        assert!(issues.iter().any(|i| i.severity == Severity::Error
+            && i.message.contains("allowed_tools[1]")
+            && i.message.contains("empty")));
     }
 
     #[test]
@@ -889,7 +1043,9 @@ mod tests {
         cfg.gate.enabled = false;
         cfg.gate.allowed_tools = vec!["read_file".into()];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("allowed_tools") && i.message.contains("gate.enabled is false")));
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning
+            && i.message.contains("allowed_tools")
+            && i.message.contains("gate.enabled is false")));
     }
 
     #[test]
@@ -897,11 +1053,14 @@ mod tests {
         use crate::config::Zone1PathRule;
         let mut cfg = base_cfg();
         cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
-        cfg.network.zone1_path_rules = vec![
-            Zone1PathRule { host: "api.anthropic.com".into(), paths: vec![] },
-        ];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec![],
+        }];
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("empty paths list")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("empty paths list")));
     }
 
     #[test]
@@ -909,29 +1068,38 @@ mod tests {
         use crate::config::Zone1PathRule;
         let mut cfg = base_cfg();
         cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
-        cfg.network.zone1_path_rules = vec![
-            Zone1PathRule { host: "api.anthropic.com".into(), paths: vec!["/v1/messages".into()] },
-        ];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["/v1/messages".into()],
+        }];
         let issues = collect_issues(&cfg);
-        assert!(!issues.iter().any(|i| i.message.contains("empty paths list")));
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("empty paths list")));
     }
 
     #[test]
     fn secrets_with_no_allow_hosts_is_warning() {
         let mut cfg = base_cfg();
         cfg.network.allow_hosts = vec![];
-        cfg.secrets.insert("ANTHROPIC_API_KEY".into(), "sk-ant-test".into());
+        cfg.secrets
+            .insert("ANTHROPIC_API_KEY".into(), "sk-ant-test".into());
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("secrets are defined") && i.message.contains("allow_hosts is empty")));
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning
+            && i.message.contains("secrets are defined")
+            && i.message.contains("allow_hosts is empty")));
     }
 
     #[test]
     fn secrets_with_allow_hosts_is_ok() {
         let mut cfg = base_cfg();
         cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
-        cfg.secrets.insert("ANTHROPIC_API_KEY".into(), "sk-ant-test".into());
+        cfg.secrets
+            .insert("ANTHROPIC_API_KEY".into(), "sk-ant-test".into());
         let issues = collect_issues(&cfg);
-        assert!(!issues.iter().any(|i| i.message.contains("secrets are defined")));
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("secrets are defined")));
     }
 
     #[test]
@@ -939,7 +1107,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.sandbox.timeout = Some("notaduration".into());
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Error && i.message.contains("sandbox.timeout")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Error && i.message.contains("sandbox.timeout")));
     }
 
     #[test]
@@ -984,7 +1154,8 @@ mod tests {
     fn secret_env_var_ref_unset_is_warning() {
         let mut cfg = base_cfg();
         cfg.network.allow_hosts = vec!["api.example.com".into()];
-        cfg.secrets.insert("API_KEY".into(), "$INSILO_TEST_DEFINITELY_UNSET_XYZ".into());
+        cfg.secrets
+            .insert("API_KEY".into(), "$INSILO_TEST_DEFINITELY_UNSET_XYZ".into());
         std::env::remove_var("INSILO_TEST_DEFINITELY_UNSET_XYZ");
         let issues = collect_issues(&cfg);
         assert!(issues.iter().any(|i| {
@@ -999,9 +1170,12 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.network.allow_hosts = vec!["api.example.com".into()];
         std::env::set_var("INSILO_TEST_SET_VAR", "value");
-        cfg.secrets.insert("API_KEY".into(), "$INSILO_TEST_SET_VAR".into());
+        cfg.secrets
+            .insert("API_KEY".into(), "$INSILO_TEST_SET_VAR".into());
         let issues = collect_issues(&cfg);
-        assert!(!issues.iter().any(|i| i.message.contains("INSILO_TEST_SET_VAR")));
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("INSILO_TEST_SET_VAR")));
         std::env::remove_var("INSILO_TEST_SET_VAR");
     }
 
@@ -1010,7 +1184,9 @@ mod tests {
         let mut cfg = base_cfg();
         cfg.sandbox.workspace = std::path::PathBuf::from("/");
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("very broad")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("very broad")));
     }
 
     #[test]
@@ -1026,14 +1202,19 @@ mod tests {
         cfg.security.seccomp = false;
         cfg.security.network_namespace = false;
         let issues = collect_issues(&cfg);
-        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("no kernel-level isolation")));
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning
+                && i.message.contains("no kernel-level isolation")));
     }
 
     #[test]
     fn seccomp_enabled_no_security_warning() {
         let cfg = base_cfg(); // seccomp=true by default
         let issues = collect_issues(&cfg);
-        assert!(!issues.iter().any(|i| i.message.contains("no kernel-level isolation")));
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("no kernel-level isolation")));
     }
 
     #[test]
@@ -1071,9 +1252,13 @@ mod tests {
         let cfg_path = tmp.path().join("insilo.toml");
         let mut cfg = Config::default_config();
         cfg.network.allow_hosts.push("api.anthropic.com".into());
-        cfg.secrets.insert("ANTHROPIC_API_KEY".into(), "sk-test".into());
+        cfg.secrets
+            .insert("ANTHROPIC_API_KEY".into(), "sk-test".into());
         cfg.gate.enabled = true;
-        cfg.gate.auto_approve.push(GateAutoApproveRule { action: "read_file".into(), pattern: None });
+        cfg.gate.auto_approve.push(GateAutoApproveRule {
+            action: "read_file".into(),
+            pattern: None,
+        });
         std::fs::write(&cfg_path, cfg.to_toml()).unwrap();
         let result = explain(Some(&cfg_path));
         assert_eq!(result, 0);

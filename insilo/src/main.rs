@@ -6,7 +6,7 @@ use clap::Parser;
 use cli::{Cli, Command};
 
 fn init_tracing() {
-    use tracing_subscriber::{EnvFilter, fmt};
+    use tracing_subscriber::{fmt, EnvFilter};
     fmt()
         .with_env_filter(
             EnvFilter::try_from_env("INSILO_LOG").unwrap_or_else(|_| EnvFilter::new("warn")),
@@ -19,7 +19,7 @@ fn main() {
     init_tracing();
     let cli = Cli::parse();
     let exit_code = match cli.command {
-        Command::Run(args) => commands::run::run(args),
+        Command::Run(args) => commands::run::run(*args),
         Command::Init(args) => {
             if args.list {
                 commands::init::list_presets()

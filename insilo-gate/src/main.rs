@@ -16,8 +16,8 @@ use std::{
     fs,
     io::{self, BufRead, Write},
     sync::{
-        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -118,7 +118,10 @@ struct AutoApproveRule {
 impl AutoApproveRule {
     fn matches(&self, action: &str, details: &str) -> bool {
         self.action == action
-            && self.pattern.as_deref().map_or(true, |p| pattern_matches(p, details))
+            && self
+                .pattern
+                .as_deref()
+                .is_none_or(|p| pattern_matches(p, details))
     }
 }
 
@@ -206,6 +209,7 @@ fn read_allowed_tools() -> Vec<String> {
 /// 3. Checks the sliding-window rate limit — if exceeded, denies immediately.
 /// 4. Pushes the request onto the shared TUI queue and blocks until the
 ///    operator responds (or the TUI exits, or the per-request timeout fires).
+#[allow(clippy::too_many_arguments)]
 fn make_queue_approver(
     queue: SharedQueue,
     running: Arc<AtomicBool>,
@@ -224,7 +228,13 @@ fn make_queue_approver(
     move |action: &str, details: &str| -> Result<bool> {
         // ── Tool allowlist check (highest priority — before auto rules) ────
         if !allowed_tools.is_empty() && !allowed_tools.iter().any(|t| t == action) {
-            append_log_entry(&log, action, details, GateDecision::NotAllowed, Instant::now());
+            append_log_entry(
+                &log,
+                action,
+                details,
+                GateDecision::NotAllowed,
+                Instant::now(),
+            );
             return Ok(false);
         }
 
@@ -239,7 +249,13 @@ fn make_queue_approver(
         // ── Auto-deny fast path (checked after auto-approve) ──────────────
         for rule in &auto_deny_rules {
             if rule.matches(action, details) {
-                append_log_entry(&log, action, details, GateDecision::AutoDeny, Instant::now());
+                append_log_entry(
+                    &log,
+                    action,
+                    details,
+                    GateDecision::AutoDeny,
+                    Instant::now(),
+                );
                 return Ok(false);
             }
         }
@@ -320,13 +336,7 @@ fn make_queue_approver(
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     queue.lock().unwrap().retain(|r| r.id != id);
-                    append_log_entry(
-                        &log,
-                        action,
-                        details,
-                        GateDecision::TuiExited,
-                        arrived_at,
-                    );
+                    append_log_entry(&log, action, details, GateDecision::TuiExited, arrived_at);
                     return Ok(false);
                 }
             }
@@ -337,13 +347,21 @@ fn make_queue_approver(
 /// Parse the `INSILO_GATE_TIMEOUT_SECS` env var into an optional `Duration`.
 fn read_timeout() -> Option<Duration> {
     let secs: u64 = std::env::var("INSILO_GATE_TIMEOUT_SECS").ok()?.parse().ok()?;
-    if secs == 0 { None } else { Some(Duration::from_secs(secs)) }
+    if secs == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(secs))
+    }
 }
 
 /// Parse the `INSILO_GATE_RATE_LIMIT` env var (calls per minute).
 fn read_rate_limit() -> Option<u32> {
     let n: u32 = std::env::var("INSILO_GATE_RATE_LIMIT").ok()?.parse().ok()?;
-    if n == 0 { None } else { Some(n) }
+    if n == 0 {
+        None
+    } else {
+        Some(n)
+    }
 }
 
 fn append_log_entry(
@@ -359,7 +377,11 @@ fn append_log_entry(
         .unwrap_or_default()
         .as_secs();
     let wait_ms = arrived_at.elapsed().as_millis();
-    let decision_str = if decision.is_approved() { "approved" } else { "denied" };
+    let decision_str = if decision.is_approved() {
+        "approved"
+    } else {
+        "denied"
+    };
     let mut entry = json!({
         "ts": ts,
         "action": action,
@@ -368,11 +390,21 @@ fn append_log_entry(
         "wait_ms": wait_ms,
     });
     match decision {
-        GateDecision::Auto => { entry["auto"] = serde_json::Value::Bool(true); }
-        GateDecision::AutoDeny => { entry["auto_deny"] = serde_json::Value::Bool(true); }
-        GateDecision::RateLimited => { entry["rate_limited"] = serde_json::Value::Bool(true); }
-        GateDecision::TuiExited => { entry["tui_exited"] = serde_json::Value::Bool(true); }
-        GateDecision::NotAllowed => { entry["not_allowed"] = serde_json::Value::Bool(true); }
+        GateDecision::Auto => {
+            entry["auto"] = serde_json::Value::Bool(true);
+        }
+        GateDecision::AutoDeny => {
+            entry["auto_deny"] = serde_json::Value::Bool(true);
+        }
+        GateDecision::RateLimited => {
+            entry["rate_limited"] = serde_json::Value::Bool(true);
+        }
+        GateDecision::TuiExited => {
+            entry["tui_exited"] = serde_json::Value::Bool(true);
+        }
+        GateDecision::NotAllowed => {
+            entry["not_allowed"] = serde_json::Value::Bool(true);
+        }
         GateDecision::Human(_) => {}
     }
     let line = serde_json::to_string(&entry).unwrap_or_default();
@@ -682,9 +714,12 @@ mod tests {
     #[test]
     fn full_handshake_sequence() {
         let input = concat!(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#, "\n",
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+            "\n",
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"gate","arguments":{"action":"bash","details":"echo hello"}}}"#,
         );
         let msgs = roundtrip(input, |_, _| Ok(true));
@@ -701,23 +736,26 @@ mod tests {
         let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
 
         let input = concat!(
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gate","arguments":{"action":"bash","details":"ls /tmp"}}}"#, "\n",
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gate","arguments":{"action":"bash","details":"ls /tmp"}}}"#,
+            "\n",
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"gate","arguments":{"action":"file_delete","details":"/etc/passwd"}}}"#,
         );
 
         // `run` requires `Fn`, so use an atomic counter for the call sequence.
         let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let mut out: Vec<u8> = Vec::new();
-        run(
-            input.as_bytes(),
-            &mut out,
-            move |action, details| {
-                let n = calls.fetch_add(1, Ordering::Relaxed);
-                let approved = n == 0; // approve first, deny second
-                append_log_entry(&log, action, details, GateDecision::Human(approved), Instant::now());
-                Ok(approved)
-            },
-        )
+        run(input.as_bytes(), &mut out, move |action, details| {
+            let n = calls.fetch_add(1, Ordering::Relaxed);
+            let approved = n == 0; // approve first, deny second
+            append_log_entry(
+                &log,
+                action,
+                details,
+                GateDecision::Human(approved),
+                Instant::now(),
+            );
+            Ok(approved)
+        })
         .unwrap();
 
         let log_content = std::fs::read_to_string(&log_path).unwrap();
@@ -763,10 +801,21 @@ mod tests {
 
     // ── Auto-approve rule tests ────────────────────────────────────────────────
 
-    fn make_approver_with_rules(rules: Vec<AutoApproveRule>) -> impl Fn(&str, &str) -> Result<bool> {
+    fn make_approver_with_rules(
+        rules: Vec<AutoApproveRule>,
+    ) -> impl Fn(&str, &str) -> Result<bool> {
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         let running = Arc::new(AtomicBool::new(true));
-        make_queue_approver(Arc::clone(&queue), running, None, None, rules, None, vec![], vec![])
+        make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            rules,
+            None,
+            vec![],
+            vec![],
+        )
     }
 
     #[test]
@@ -782,13 +831,18 @@ mod tests {
     #[test]
     fn auto_approve_rule_matches_method() {
         // Verify the AutoApproveRule::matches logic directly.
-        let rule_any = AutoApproveRule { action: "read_file".into(), pattern: None };
+        let rule_any = AutoApproveRule {
+            action: "read_file".into(),
+            pattern: None,
+        };
         assert!(rule_any.matches("read_file", "/any/path"));
         assert!(rule_any.matches("read_file", ""));
         assert!(!rule_any.matches("bash", "/any/path"), "action mismatch");
 
-        let rule_pat =
-            AutoApproveRule { action: "bash".into(), pattern: Some("ls ".into()) };
+        let rule_pat = AutoApproveRule {
+            action: "bash".into(),
+            pattern: Some("ls ".into()),
+        };
         assert!(rule_pat.matches("bash", "ls /tmp"));
         assert!(rule_pat.matches("bash", "ls -la /workspace"));
         assert!(!rule_pat.matches("bash", "rm -rf /"), "pattern absent");
@@ -813,7 +867,10 @@ mod tests {
 
     #[test]
     fn pattern_double_star_crosses_separators() {
-        assert!(pattern_matches("/home/**/*.rs", "/home/user/project/main.rs"));
+        assert!(pattern_matches(
+            "/home/**/*.rs",
+            "/home/user/project/main.rs"
+        ));
         assert!(!pattern_matches("/home/**/*.rs", "/etc/passwd"));
     }
 
@@ -849,7 +906,10 @@ mod tests {
             running,
             None,
             None,
-            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            vec![AutoApproveRule {
+                action: "read_file".into(),
+                pattern: None,
+            }],
             None,
             vec![],
             vec![],
@@ -875,7 +935,10 @@ mod tests {
             running,
             log,
             None,
-            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            vec![AutoApproveRule {
+                action: "read_file".into(),
+                pattern: None,
+            }],
             None,
             vec![],
             vec![],
@@ -899,12 +962,21 @@ mod tests {
         let log = Some(Arc::new(Mutex::new(log_file.reopen().unwrap())));
 
         // Directly call append_log_entry with Human decision and verify auto field absent.
-        append_log_entry(&log, "bash", "ls /tmp", GateDecision::Human(true), Instant::now());
+        append_log_entry(
+            &log,
+            "bash",
+            "ls /tmp",
+            GateDecision::Human(true),
+            Instant::now(),
+        );
 
         let content = std::fs::read_to_string(&log_path).unwrap();
         let entry: Value = serde_json::from_str(content.trim()).unwrap();
         assert_eq!(entry["decision"], "approved");
-        assert!(entry["auto"].is_null(), "auto field should be absent for human decisions");
+        assert!(
+            entry["auto"].is_null(),
+            "auto field should be absent for human decisions"
+        );
     }
 
     // ── Rate-limit tests ──────────────────────────────────────────────────────
@@ -945,7 +1017,10 @@ mod tests {
             running,
             None,
             None,
-            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            vec![AutoApproveRule {
+                action: "read_file".into(),
+                pattern: None,
+            }],
             Some(1), // tight limit
             vec![],
             vec![],
@@ -976,7 +1051,10 @@ mod tests {
         let entry: Value = serde_json::from_str(content.trim()).unwrap();
         assert_eq!(entry["decision"], "denied");
         assert_eq!(entry["rate_limited"], true);
-        assert!(entry["auto"].is_null(), "auto field absent for rate-limited entries");
+        assert!(
+            entry["auto"].is_null(),
+            "auto field absent for rate-limited entries"
+        );
     }
 
     // ── Auto-deny rule tests ──────────────────────────────────────────────────
@@ -987,7 +1065,16 @@ mod tests {
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         // running=false: non-matching falls to TUI-exited denial (Ok(false))
         let running = Arc::new(AtomicBool::new(false));
-        make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, deny_rules, vec![])
+        make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![],
+            None,
+            deny_rules,
+            vec![],
+        )
     }
 
     #[test]
@@ -1006,7 +1093,10 @@ mod tests {
     #[test]
     fn auto_deny_with_pattern_must_match_details() {
         // Verify AutoApproveRule::matches for deny logic (same struct reused).
-        let rule = AutoApproveRule { action: "bash".into(), pattern: Some("rm -rf".into()) };
+        let rule = AutoApproveRule {
+            action: "bash".into(),
+            pattern: Some("rm -rf".into()),
+        };
         assert!(rule.matches("bash", "rm -rf /"));
         assert!(!rule.matches("bash", "ls /tmp"), "pattern absent");
         assert!(!rule.matches("file_delete", "rm -rf /"), "action mismatch");
@@ -1022,9 +1112,15 @@ mod tests {
             running,
             None,
             None,
-            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            vec![AutoApproveRule {
+                action: "read_file".into(),
+                pattern: None,
+            }],
             None,
-            vec![AutoApproveRule { action: "read_file".into(), pattern: None }],
+            vec![AutoApproveRule {
+                action: "read_file".into(),
+                pattern: None,
+            }],
             vec![],
         );
         // Auto-approve is checked first, so this must be approved not denied.
@@ -1050,8 +1146,14 @@ mod tests {
         assert_eq!(entry["action"], "file_delete");
         assert_eq!(entry["decision"], "denied");
         assert_eq!(entry["auto_deny"], true);
-        assert!(entry["auto"].is_null(), "auto field absent for auto-deny entries");
-        assert!(entry["rate_limited"].is_null(), "rate_limited absent for auto-deny entries");
+        assert!(
+            entry["auto"].is_null(),
+            "auto field absent for auto-deny entries"
+        );
+        assert!(
+            entry["rate_limited"].is_null(),
+            "rate_limited absent for auto-deny entries"
+        );
     }
 
     #[test]
@@ -1083,8 +1185,16 @@ mod tests {
         // a clean "denied" tool response.
         let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
         let running = Arc::new(AtomicBool::new(false));
-        let approver =
-            make_queue_approver(Arc::clone(&queue), running, None, None, vec![], None, vec![], vec![]);
+        let approver = make_queue_approver(
+            Arc::clone(&queue),
+            running,
+            None,
+            None,
+            vec![],
+            None,
+            vec![],
+            vec![],
+        );
         let result = approver("bash", "ls /tmp");
         assert!(result.is_ok(), "should return Ok, not Err");
         assert!(!result.unwrap(), "should be denied");
@@ -1103,7 +1213,10 @@ mod tests {
             None,
             vec![],
             None,
-            vec![AutoApproveRule { action: "file_delete".into(), pattern: None }],
+            vec![AutoApproveRule {
+                action: "file_delete".into(),
+                pattern: None,
+            }],
             vec![],
         );
         let result = approver("file_delete", "/etc/shadow").unwrap();
@@ -1130,7 +1243,10 @@ mod tests {
         );
         // Reaches queue path (not blocked by allowlist) → TUI exited → Ok(false).
         let result = approver("any_tool", "details").unwrap();
-        assert!(!result, "should reach queue path, not be blocked by allowlist");
+        assert!(
+            !result,
+            "should reach queue path, not be blocked by allowlist"
+        );
     }
 
     #[test]
@@ -1150,7 +1266,10 @@ mod tests {
         // "write_file" is not in the allowlist → immediately denied, queue untouched.
         let result = approver("write_file", "/etc/passwd").unwrap();
         assert!(!result, "unlisted tool must be denied");
-        assert!(queue.lock().unwrap().is_empty(), "queue must not be touched for not-allowed");
+        assert!(
+            queue.lock().unwrap().is_empty(),
+            "queue must not be touched for not-allowed"
+        );
     }
 
     #[test]
@@ -1170,7 +1289,10 @@ mod tests {
         );
         // Passes allowlist, reaches queue path → TUI exited → Ok(false).
         let result = approver("read_file", "/workspace/main.rs").unwrap();
-        assert!(!result, "listed tool reaches queue path; TUI exited → false");
+        assert!(
+            !result,
+            "listed tool reaches queue path; TUI exited → false"
+        );
     }
 
     #[test]

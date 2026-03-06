@@ -18,7 +18,7 @@
 use std::os::unix::io::{AsRawFd, OwnedFd};
 
 use nix::{
-    sched::{CloneFlags, unshare},
+    sched::{unshare, CloneFlags},
     unistd::{getegid, geteuid},
 };
 use tracing::debug;
@@ -41,9 +41,12 @@ impl SyncPipe {
     /// Create the synchronisation pipe pair.
     pub fn new() -> Result<Self, SandboxError> {
         // nix 0.27+ returns (OwnedFd, OwnedFd) directly.
-        let (read, write) = nix::unistd::pipe()
-            .map_err(|e| SandboxError::Namespace(format!("pipe: {e}")))?;
-        Ok(Self { parent_write: write, child_read: read })
+        let (read, write) =
+            nix::unistd::pipe().map_err(|e| SandboxError::Namespace(format!("pipe: {e}")))?;
+        Ok(Self {
+            parent_write: write,
+            child_read: read,
+        })
     }
 
     /// Child side: wait until parent signals READY.
@@ -67,7 +70,11 @@ pub fn sync_wait(fd: &OwnedFd) -> Result<(), SandboxError> {
         match nix::unistd::read(fd.as_raw_fd(), &mut buf) {
             Ok(1) if buf[0] == b'R' => return Ok(()),
             Ok(1) => {}
-            Ok(0) => return Err(SandboxError::Namespace("sync pipe closed before READY".into())),
+            Ok(0) => {
+                return Err(SandboxError::Namespace(
+                    "sync pipe closed before READY".into(),
+                ))
+            }
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
             Err(e) => return Err(SandboxError::Namespace(format!("pipe read: {e}"))),
@@ -131,7 +138,7 @@ pub fn write_uid_gid_maps(child_pid: u32) -> Result<(), SandboxError> {
 
     // Fork a pristine grandchild with no capabilities so that the kernel's
     // "map your own UID" exemption applies when writing the proc files.
-    use nix::unistd::{ForkResult, fork};
+    use nix::unistd::{fork, ForkResult};
     match unsafe { fork() }
         .map_err(|e| SandboxError::Namespace(format!("fork (uid_map writer): {e}")))?
     {
@@ -140,10 +147,7 @@ pub fn write_uid_gid_maps(child_pid: u32) -> Result<(), SandboxError> {
             drop_all_capabilities();
 
             let uid_map = format!("0 {uid} 1\n");
-            let files: &[(&str, &str)] = &[
-                ("uid_map", &uid_map),
-                ("setgroups", "deny"),
-            ];
+            let files: &[(&str, &str)] = &[("uid_map", &uid_map), ("setgroups", "deny")];
             for (name, data) in files {
                 let path = format!("/proc/{child_pid}/{name}");
                 if let Err(e) = std::fs::write(&path, data) {
@@ -164,7 +168,10 @@ pub fn write_uid_gid_maps(child_pid: u32) -> Result<(), SandboxError> {
                 .map_err(|e| SandboxError::Namespace(format!("waitpid (uid_map writer): {e}")))?;
             match status {
                 nix::sys::wait::WaitStatus::Exited(_, 0) => {
-                    debug!(child = child_pid, uid, gid, "uid/gid maps written (ns 0 → host uid)");
+                    debug!(
+                        child = child_pid,
+                        uid, gid, "uid/gid maps written (ns 0 → host uid)"
+                    );
                     Ok(())
                 }
                 other => Err(SandboxError::Namespace(format!(
@@ -222,7 +229,10 @@ pub fn drop_all_capabilities() {
     const PR_CAP_AMBIENT_CLEAR_ALL: libc::c_ulong = 4;
 
     unsafe {
-        let mut hdr = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+        let mut hdr = CapHeader {
+            version: LINUX_CAPABILITY_VERSION_3,
+            pid: 0,
+        };
         let data = [CapData::default(); 2];
         capset(&mut hdr, data.as_ptr());
         // Clear ambient capabilities.
@@ -272,5 +282,4 @@ mod tests {
             }
         }
     }
-
 }

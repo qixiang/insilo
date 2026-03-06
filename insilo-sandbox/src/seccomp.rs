@@ -18,7 +18,9 @@ pub struct SeccompConfig {
 
 impl Default for SeccompConfig {
     fn default() -> Self {
-        Self { profile: SeccompProfile::Strict }
+        Self {
+            profile: SeccompProfile::Strict,
+        }
     }
 }
 
@@ -27,7 +29,7 @@ impl Default for SeccompConfig {
 /// Must be called immediately before `exec` (after fork, in the child).
 #[cfg(target_os = "linux")]
 pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
-        use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, SeccompRule};
+    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, SeccompRule};
     use std::collections::BTreeMap;
 
     if matches!(cfg.profile, SeccompProfile::None) {
@@ -237,10 +239,8 @@ pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
 
     // Denied syscalls are simply absent from the allowlist; the default action
     // (EPERM) handles them automatically.  No explicit deny map needed.
-    let allow_rules: BTreeMap<i64, Vec<SeccompRule>> = allowed
-        .iter()
-        .map(|&nr| (nr, vec![]))
-        .collect();
+    let allow_rules: BTreeMap<i64, Vec<SeccompRule>> =
+        allowed.iter().map(|&nr| (nr, vec![])).collect();
 
     // Build the filter: allowlist + default EPERM for everything else.
     let filter = SeccompFilter::new(
@@ -257,10 +257,12 @@ pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
         .try_into()
         .map_err(|e: seccompiler::BackendError| SandboxError::Seccomp(e.to_string()))?;
 
-    seccompiler::apply_filter(&prog)
-        .map_err(|e| SandboxError::Seccomp(e.to_string()))?;
+    seccompiler::apply_filter(&prog).map_err(|e| SandboxError::Seccomp(e.to_string()))?;
 
-    debug!("seccomp: strict filter applied ({} syscalls allowed)", allowed.len());
+    debug!(
+        "seccomp: strict filter applied ({} syscalls allowed)",
+        allowed.len()
+    );
     Ok(())
 }
 
@@ -307,7 +309,12 @@ mod tests {
                 }
                 // Try ptrace TRACEME — must fail with EPERM.
                 let result = unsafe {
-                    libc::ptrace(libc::PTRACE_TRACEME, 0, std::ptr::null_mut::<libc::c_void>(), std::ptr::null_mut::<libc::c_void>())
+                    libc::ptrace(
+                        libc::PTRACE_TRACEME,
+                        0,
+                        std::ptr::null_mut::<libc::c_void>(),
+                        std::ptr::null_mut::<libc::c_void>(),
+                    )
                 };
                 // exit 0 if blocked (result == -1), exit 1 if somehow succeeded
                 std::process::exit(if result == -1 { 0 } else { 1 });

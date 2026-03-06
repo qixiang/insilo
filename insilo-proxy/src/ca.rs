@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa,
-    KeyPair, SanType,
+    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+    SanType,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tracing::debug;
@@ -44,8 +44,8 @@ pub struct CaConfig {
 impl CaConfig {
     /// Generate a fresh self-signed CA.
     pub fn generate() -> Result<Self, ProxyError> {
-        let ca_key = KeyPair::generate()
-            .map_err(|e| ProxyError::Hyper(format!("ca keygen: {e}")))?;
+        let ca_key =
+            KeyPair::generate().map_err(|e| ProxyError::Hyper(format!("ca keygen: {e}")))?;
 
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -60,8 +60,7 @@ impl CaConfig {
             .self_signed(&ca_key)
             .map_err(|e| ProxyError::Hyper(format!("ca self-sign: {e}")))?;
 
-        let ca_cert_der =
-            CertificateDer::from(ca_cert.der().to_vec());
+        let ca_cert_der = CertificateDer::from(ca_cert.der().to_vec());
 
         Ok(Self {
             ca_cert: Arc::new(ca_cert),
@@ -86,8 +85,8 @@ impl CaConfig {
         }
 
         debug!(domain, "generating leaf cert");
-        let leaf_key = KeyPair::generate()
-            .map_err(|e| ProxyError::Hyper(format!("leaf keygen: {e}")))?;
+        let leaf_key =
+            KeyPair::generate().map_err(|e| ProxyError::Hyper(format!("leaf keygen: {e}")))?;
 
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::NoCa;
@@ -96,11 +95,10 @@ impl CaConfig {
             dn.push(DnType::CommonName, domain);
             dn
         };
-        params.subject_alt_names = vec![SanType::DnsName(
-            domain.to_string().try_into().map_err(|_| {
-                ProxyError::Hyper(format!("invalid domain for SAN: {domain}"))
-            })?,
-        )];
+        params.subject_alt_names =
+            vec![SanType::DnsName(domain.to_string().try_into().map_err(
+                |_| ProxyError::Hyper(format!("invalid domain for SAN: {domain}")),
+            )?)];
 
         let leaf_cert = params
             .signed_by(&leaf_key, &self.ca_cert, &self.ca_key)
@@ -123,7 +121,10 @@ mod tests {
     #[test]
     fn ca_generates() {
         let ca = CaConfig::generate().unwrap();
-        assert!(!ca.ca_cert_der.is_empty(), "CA cert DER should not be empty");
+        assert!(
+            !ca.ca_cert_der.is_empty(),
+            "CA cert DER should not be empty"
+        );
     }
 
     #[test]

@@ -1,23 +1,51 @@
 //! `insilo proxy` subcommand — proxy access log management.
 
-use std::{
-    collections::HashMap,
-    io::Write,
-    path::PathBuf,
-    thread,
-    time::Duration,
-};
+use std::{collections::HashMap, io::Write, path::PathBuf, thread, time::Duration};
 
 use crate::cli::{ProxyArgs, ProxySubcommand};
 
 pub fn proxy(args: ProxyArgs) -> i32 {
     match args.subcommand {
-        ProxySubcommand::Log { workspace, last, zone, blocked, host, path, method, status, reason, since, follow, json, count } => {
-            let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
-            cmd_log(workspace, last, zone, blocked, host.as_deref(), path.as_deref(), method.as_deref(), status.as_deref(), reason.as_deref(), since_threshold, follow, json, count)
+        ProxySubcommand::Log {
+            workspace,
+            last,
+            zone,
+            blocked,
+            host,
+            path,
+            method,
+            status,
+            reason,
+            since,
+            follow,
+            json,
+            count,
+        } => {
+            let since_threshold = since.as_deref().and_then(parse_since_threshold);
+            cmd_log(
+                workspace,
+                last,
+                zone,
+                blocked,
+                host.as_deref(),
+                path.as_deref(),
+                method.as_deref(),
+                status.as_deref(),
+                reason.as_deref(),
+                since_threshold,
+                follow,
+                json,
+                count,
+            )
         }
-        ProxySubcommand::Stats { workspace, since, json } => {
-            let since_threshold = since.as_deref().and_then(|s| crate::commands::gate::parse_since_threshold(s));
+        ProxySubcommand::Stats {
+            workspace,
+            since,
+            json,
+        } => {
+            let since_threshold = since
+                .as_deref()
+                .and_then(crate::commands::gate::parse_since_threshold);
             cmd_stats(workspace, since_threshold, json)
         }
     }
@@ -48,9 +76,7 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         .lines()
         .filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|e| {
-            since_threshold.map_or(true, |t| e["ts"].as_u64().unwrap_or(0) >= t)
-        })
+        .filter(|e| since_threshold.is_none_or(|t| e["ts"].as_u64().unwrap_or(0) >= t))
         .collect();
 
     if entries.is_empty() {
@@ -60,13 +86,33 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     }
 
     let total = entries.len();
-    let zone1 = entries.iter().filter(|e| e["zone"].as_u64() == Some(1)).count();
-    let zone2 = entries.iter().filter(|e| e["zone"].as_u64() == Some(2)).count();
-    let zone3 = entries.iter().filter(|e| e["zone"].as_u64() == Some(3)).count();
-    let blocked = entries.iter().filter(|e| e["blocked"].as_bool() == Some(true)).count();
+    let zone1 = entries
+        .iter()
+        .filter(|e| e["zone"].as_u64() == Some(1))
+        .count();
+    let zone2 = entries
+        .iter()
+        .filter(|e| e["zone"].as_u64() == Some(2))
+        .count();
+    let zone3 = entries
+        .iter()
+        .filter(|e| e["zone"].as_u64() == Some(3))
+        .count();
+    let blocked = entries
+        .iter()
+        .filter(|e| e["blocked"].as_bool() == Some(true))
+        .count();
     let total_bytes: u64 = entries.iter().filter_map(|e| e["bytes"].as_u64()).sum();
-    let zone1_bytes: u64 = entries.iter().filter(|e| e["zone"].as_u64() == Some(1)).filter_map(|e| e["bytes"].as_u64()).sum();
-    let zone2_bytes: u64 = entries.iter().filter(|e| e["zone"].as_u64() == Some(2)).filter_map(|e| e["bytes"].as_u64()).sum();
+    let zone1_bytes: u64 = entries
+        .iter()
+        .filter(|e| e["zone"].as_u64() == Some(1))
+        .filter_map(|e| e["bytes"].as_u64())
+        .sum();
+    let zone2_bytes: u64 = entries
+        .iter()
+        .filter(|e| e["zone"].as_u64() == Some(2))
+        .filter_map(|e| e["bytes"].as_u64())
+        .sum();
 
     // Status code class breakdown (non-blocked entries only).
     let mut s2xx: usize = 0;
@@ -99,7 +145,10 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     reason_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
     // Response time stats (all entries that have duration_ms).
-    let mut durations: Vec<u64> = entries.iter().filter_map(|e| e["duration_ms"].as_u64()).collect();
+    let mut durations: Vec<u64> = entries
+        .iter()
+        .filter_map(|e| e["duration_ms"].as_u64())
+        .collect();
     durations.sort_unstable();
 
     // HTTP method breakdown.
@@ -112,8 +161,16 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     let mut method_vec: Vec<(String, usize)> = method_counts.into_iter().collect();
     method_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
-    let first_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).min().unwrap_or(0);
-    let last_ts  = entries.iter().filter_map(|e| e["ts"].as_u64()).max().unwrap_or(0);
+    let first_ts = entries
+        .iter()
+        .filter_map(|e| e["ts"].as_u64())
+        .min()
+        .unwrap_or(0);
+    let last_ts = entries
+        .iter()
+        .filter_map(|e| e["ts"].as_u64())
+        .max()
+        .unwrap_or(0);
 
     // Top hosts by request count.
     let mut host_counts: HashMap<String, usize> = HashMap::new();
@@ -180,7 +237,8 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             let p50 = durations[n / 2];
             let p95 = durations[(n as f64 * 0.95) as usize].min(*durations.last().unwrap());
             let max = *durations.last().unwrap();
-            obj["response_time"] = serde_json::json!({"avg_ms": avg, "p50_ms": p50, "p95_ms": p95, "max_ms": max});
+            obj["response_time"] =
+                serde_json::json!({"avg_ms": avg, "p50_ms": p50, "p95_ms": p95, "max_ms": max});
         }
         println!("{}", serde_json::to_string(&obj).unwrap());
         return 0;
@@ -193,7 +251,13 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     let _ = writeln!(out);
     let _ = writeln!(out, "Total:     {total}");
 
-    let pct = |n: usize| if total > 0 { n as f64 * 100.0 / total as f64 } else { 0.0 };
+    let pct = |n: usize| {
+        if total > 0 {
+            n as f64 * 100.0 / total as f64
+        } else {
+            0.0
+        }
+    };
 
     // Zone breakdown with colors.
     let (g, c, r, dim, rst) = if color {
@@ -201,10 +265,28 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     } else {
         ("", "", "", "", "")
     };
-    let _ = writeln!(out, "  {g}Zone 1{rst} (allowed APIs):  {zone1:>4}  {dim}({:.1}%)  {}{rst}", pct(zone1), fmt_bytes(zone1_bytes));
-    let _ = writeln!(out, "  {c}Zone 2{rst} (public web):    {zone2:>4}  {dim}({:.1}%)  {}{rst}", pct(zone2), fmt_bytes(zone2_bytes));
-    let _ = writeln!(out, "  {r}Zone 3{rst} (internal IPs):  {zone3:>4}  {dim}({:.1}%){rst}", pct(zone3));
-    let _ = writeln!(out, "  {r}Blocked{rst}:                {blocked:>4}  {dim}({:.1}%){rst}", pct(blocked));
+    let _ = writeln!(
+        out,
+        "  {g}Zone 1{rst} (allowed APIs):  {zone1:>4}  {dim}({:.1}%)  {}{rst}",
+        pct(zone1),
+        fmt_bytes(zone1_bytes)
+    );
+    let _ = writeln!(
+        out,
+        "  {c}Zone 2{rst} (public web):    {zone2:>4}  {dim}({:.1}%)  {}{rst}",
+        pct(zone2),
+        fmt_bytes(zone2_bytes)
+    );
+    let _ = writeln!(
+        out,
+        "  {r}Zone 3{rst} (internal IPs):  {zone3:>4}  {dim}({:.1}%){rst}",
+        pct(zone3)
+    );
+    let _ = writeln!(
+        out,
+        "  {r}Blocked{rst}:                {blocked:>4}  {dim}({:.1}%){rst}",
+        pct(blocked)
+    );
     if !reason_vec.is_empty() {
         for (reason, count) in &reason_vec {
             let _ = writeln!(out, "    {dim}{reason:<20}{rst} {count:>4}");
@@ -216,20 +298,46 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     // HTTP status class breakdown (non-blocked requests only).
     let responded = total.saturating_sub(blocked);
     if responded > 0 {
-        let spct = |n: usize| if responded > 0 { n as f64 * 100.0 / responded as f64 } else { 0.0 };
+        let spct = |n: usize| {
+            if responded > 0 {
+                n as f64 * 100.0 / responded as f64
+            } else {
+                0.0
+            }
+        };
         let _ = writeln!(out, "Status (non-blocked):");
-        let _ = writeln!(out, "  {g}2xx{rst} Success:   {s2xx:>4}  {dim}({:.1}%){rst}", spct(s2xx));
+        let _ = writeln!(
+            out,
+            "  {g}2xx{rst} Success:   {s2xx:>4}  {dim}({:.1}%){rst}",
+            spct(s2xx)
+        );
         if s3xx > 0 {
-            let _ = writeln!(out, "  {c}3xx{rst} Redirect:  {s3xx:>4}  {dim}({:.1}%){rst}", spct(s3xx));
+            let _ = writeln!(
+                out,
+                "  {c}3xx{rst} Redirect:  {s3xx:>4}  {dim}({:.1}%){rst}",
+                spct(s3xx)
+            );
         }
         if s4xx > 0 {
-            let _ = writeln!(out, "  {r}4xx{rst} Client err:{s4xx:>4}  {dim}({:.1}%){rst}", spct(s4xx));
+            let _ = writeln!(
+                out,
+                "  {r}4xx{rst} Client err:{s4xx:>4}  {dim}({:.1}%){rst}",
+                spct(s4xx)
+            );
         }
         if s5xx > 0 {
-            let _ = writeln!(out, "  {r}5xx{rst} Server err:{s5xx:>4}  {dim}({:.1}%){rst}", spct(s5xx));
+            let _ = writeln!(
+                out,
+                "  {r}5xx{rst} Server err:{s5xx:>4}  {dim}({:.1}%){rst}",
+                spct(s5xx)
+            );
         }
         if sother > 0 {
-            let _ = writeln!(out, "  Other:             {sother:>4}  {dim}({:.1}%){rst}", spct(sother));
+            let _ = writeln!(
+                out,
+                "  Other:             {sother:>4}  {dim}({:.1}%){rst}",
+                spct(sother)
+            );
         }
         let _ = writeln!(out);
     }
@@ -238,7 +346,11 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     if !method_vec.is_empty() {
         let _ = writeln!(out, "Methods:");
         for (method, count) in &method_vec {
-            let _ = writeln!(out, "  {method:<7} {count:>4}  {dim}({:.1}%){rst}", pct(*count));
+            let _ = writeln!(
+                out,
+                "  {method:<7} {count:>4}  {dim}({:.1}%){rst}",
+                pct(*count)
+            );
         }
         let _ = writeln!(out);
     }
@@ -264,7 +376,10 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
                     "  \x1b[1m{host_display:<col$}\x1b[0m  {count:>4}  \x1b[2m{bar}\x1b[0m  {pct_val:4.1}%"
                 );
             } else {
-                let _ = writeln!(out, "  {host_display:<col$}  {count:>4}  {bar}  {pct_val:4.1}%");
+                let _ = writeln!(
+                    out,
+                    "  {host_display:<col$}  {count:>4}  {bar}  {pct_val:4.1}%"
+                );
             }
         }
         let _ = writeln!(out);
@@ -274,8 +389,15 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     if !blocked_host_vec.is_empty() {
         let _ = writeln!(out, "Top blocked hosts:");
         for (host, count) in &blocked_host_vec {
-            let bpct = if blocked > 0 { *count as f64 * 100.0 / blocked as f64 } else { 0.0 };
-            let _ = writeln!(out, "  {r}{host}{rst}  {count:>4}  {dim}({bpct:.1}% of blocked){rst}");
+            let bpct = if blocked > 0 {
+                *count as f64 * 100.0 / blocked as f64
+            } else {
+                0.0
+            };
+            let _ = writeln!(
+                out,
+                "  {r}{host}{rst}  {count:>4}  {dim}({bpct:.1}% of blocked){rst}"
+            );
         }
         let _ = writeln!(out);
     }
@@ -288,7 +410,10 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         let p95 = durations[(n as f64 * 0.95) as usize].min(*durations.last().unwrap());
         let max = *durations.last().unwrap();
         let _ = writeln!(out, "Response time:");
-        let _ = writeln!(out, "  avg {avg:.0}ms  p50 {p50}ms  p95 {p95}ms  max {max}ms");
+        let _ = writeln!(
+            out,
+            "  avg {avg:.0}ms  p50 {p50}ms  p95 {p95}ms  max {max}ms"
+        );
         let _ = writeln!(out);
     }
 
@@ -329,6 +454,7 @@ fn fmt_duration_secs(secs: u64) -> String {
 
 // ── proxy log ─────────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_log(
     workspace: PathBuf,
     last: Option<usize>,
@@ -366,10 +492,24 @@ fn cmd_log(
     // ── Display existing entries ───────────────────────────────────────────────
     let content = std::fs::read_to_string(&log_path).unwrap_or_default();
     let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
-    let start = if let Some(n) = last { lines.len().saturating_sub(n) } else { 0 };
+    let start = if let Some(n) = last {
+        lines.len().saturating_sub(n)
+    } else {
+        0
+    };
     let mut matched: usize = 0;
     for line in &lines[start..] {
-        if passes_filter(line, zone_filter, blocked_only, host_filter, path_filter, method_filter, status_filter, reason_filter, since_threshold) {
+        if passes_filter(
+            line,
+            zone_filter,
+            blocked_only,
+            host_filter,
+            path_filter,
+            method_filter,
+            status_filter,
+            reason_filter,
+            since_threshold,
+        ) {
             if count {
                 matched += 1;
             } else if json {
@@ -393,10 +533,14 @@ fn cmd_log(
     loop {
         thread::sleep(Duration::from_millis(200));
 
-        let Ok(mut f) = std::fs::File::open(&log_path) else { continue };
+        let Ok(mut f) = std::fs::File::open(&log_path) else {
+            continue;
+        };
         use std::io::{Read, Seek, SeekFrom};
 
-        let Ok(file_len) = f.seek(SeekFrom::End(0)) else { continue };
+        let Ok(file_len) = f.seek(SeekFrom::End(0)) else {
+            continue;
+        };
         if file_len <= byte_pos {
             continue;
         }
@@ -407,7 +551,17 @@ fn cmd_log(
         byte_pos = file_len;
 
         for line in buf.lines().filter(|l| !l.trim().is_empty()) {
-            if passes_filter(line, zone_filter, blocked_only, host_filter, path_filter, method_filter, status_filter, reason_filter, since_threshold) {
+            if passes_filter(
+                line,
+                zone_filter,
+                blocked_only,
+                host_filter,
+                path_filter,
+                method_filter,
+                status_filter,
+                reason_filter,
+                since_threshold,
+            ) {
                 if json {
                     println!("{line}");
                 } else if let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) {
@@ -418,6 +572,7 @@ fn cmd_log(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn passes_filter(
     line: &str,
     zone_filter: Option<u8>,
@@ -528,7 +683,10 @@ fn parse_since(s: &str) -> Option<u64> {
 
 fn parse_since_threshold(s: &str) -> Option<u64> {
     let ago_secs = parse_since(s).or_else(|| {
-        eprintln!("insilo: invalid --since value {:?} — expected e.g. 5m, 1h, 90s", s);
+        eprintln!(
+            "insilo: invalid --since value {:?} — expected e.g. 5m, 1h, 90s",
+            s
+        );
         None
     })?;
     let now = std::time::SystemTime::now()
@@ -552,9 +710,9 @@ fn print_entry(entry: &serde_json::Value, color: bool) {
     // Zone tag colors: Zone1 green, Zone2 cyan, Zone3 red.
     let (zone_open, zone_close) = if color {
         let c = match zone {
-            1 => "\x1b[32m",   // green
-            2 => "\x1b[36m",   // cyan
-            _ => "\x1b[31m",   // red
+            1 => "\x1b[32m", // green
+            2 => "\x1b[36m", // cyan
+            _ => "\x1b[31m", // red
         };
         (c, "\x1b[0m")
     } else {
@@ -566,7 +724,11 @@ fn print_entry(entry: &serde_json::Value, color: bool) {
 
     if blocked {
         let reason = entry["reason"].as_str().unwrap_or("blocked");
-        let label = if color { format!("\x1b[31m{reason}\x1b[0m") } else { reason.to_string() };
+        let label = if color {
+            format!("\x1b[31m{reason}\x1b[0m")
+        } else {
+            reason.to_string()
+        };
         println!("{ts_str}  {zone_tag}  {method:<6}  {host}  {path}  {label}  {dur_str}");
     } else {
         let status = entry["status"].as_u64().unwrap_or(0);
@@ -587,7 +749,7 @@ fn fmt_status(status: u64, color: bool) -> String {
         300..=399 => "\x1b[36m", // cyan
         400..=499 => "\x1b[33m", // yellow
         500..=599 => "\x1b[31m", // red
-        _ => "\x1b[2m",         // dim
+        _ => "\x1b[2m",          // dim
     };
     format!("{c}{status}\x1b[0m")
 }
@@ -662,87 +824,364 @@ mod tests {
 
     const REQ: &str = r#"{"ts":1709251200,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1/messages","status":200,"bytes":512,"duration_ms":234}"#;
     const BLK: &str = r#"{"ts":1709251201,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}"#;
-    const Z2: &str  = r#"{"ts":1709251202,"zone":2,"method":"GET","host":"example.com","path":"/","status":200,"bytes":1024,"duration_ms":88}"#;
+    const Z2: &str = r#"{"ts":1709251202,"zone":2,"method":"GET","host":"example.com","path":"/","status":200,"bytes":1024,"duration_ms":88}"#;
 
     #[test]
     fn log_missing_file_returns_nonzero() {
         let dir = tempfile::tempdir().unwrap();
-        assert_ne!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, None, false, false, false), 0);
+        assert_ne!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
     }
 
     #[test]
     fn log_prints_all_entries() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, None, false, false, false), 0);
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
     }
 
     #[test]
     fn log_filter_zone() {
         let dir = write_log(&[REQ, BLK, Z2]);
         // Just confirm it returns 0; output is to stdout (not captured in unit tests).
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(1), false, None, None, None, None, None, None, false, false, false), 0);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(3), false, None, None, None, None, None, None, false, false, false), 0);
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                Some(1),
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                Some(3),
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
     }
 
     #[test]
     fn log_filter_blocked() {
         let dir = write_log(&[REQ, BLK]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, true, None, None, None, None, None, None, false, false, false), 0);
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                None,
+                true,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
     }
 
     #[test]
     fn log_last_n() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), Some(1), None, false, None, None, None, None, None, None, false, false, false), 0);
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                Some(1),
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
     }
 
     #[test]
     fn log_filter_host_substring() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("anthropic"), None, None, None, None, None, false, false, false), 0);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, Some("nonexistent.host"), None, None, None, None, None, false, false, false), 0);
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                None,
+                false,
+                Some("anthropic"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                None,
+                false,
+                Some("nonexistent.host"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
     }
 
     #[test]
     fn log_json_mode_returns_zero() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, None, false, true, false), 0);
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                true,
+                false
+            ),
+            0
+        );
     }
 
     #[test]
     fn passes_filter_host() {
         let json = r#"{"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1","status":200,"bytes":0,"duration_ms":1}"#;
-        assert!(passes_filter(json, None, false, None, None, None, None, None, None));
-        assert!(passes_filter(json, None, false, Some("anthropic"), None, None, None, None, None));
-        assert!(passes_filter(json, None, false, Some("api.anthropic.com"), None, None, None, None, None));
-        assert!(!passes_filter(json, None, false, Some("openai"), None, None, None, None, None));
+        assert!(passes_filter(
+            json, None, false, None, None, None, None, None, None
+        ));
+        assert!(passes_filter(
+            json,
+            None,
+            false,
+            Some("anthropic"),
+            None,
+            None,
+            None,
+            None,
+            None
+        ));
+        assert!(passes_filter(
+            json,
+            None,
+            false,
+            Some("api.anthropic.com"),
+            None,
+            None,
+            None,
+            None,
+            None
+        ));
+        assert!(!passes_filter(
+            json,
+            None,
+            false,
+            Some("openai"),
+            None,
+            None,
+            None,
+            None,
+            None
+        ));
     }
 
     #[test]
     fn passes_filter_path() {
         let json = r#"{"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1/messages","status":200,"bytes":0,"duration_ms":1}"#;
-        assert!(passes_filter(json, None, false, None, Some("/v1"), None, None, None, None));
-        assert!(passes_filter(json, None, false, None, Some("messages"), None, None, None, None));
-        assert!(!passes_filter(json, None, false, None, Some("/v2"), None, None, None, None));
+        assert!(passes_filter(
+            json,
+            None,
+            false,
+            None,
+            Some("/v1"),
+            None,
+            None,
+            None,
+            None
+        ));
+        assert!(passes_filter(
+            json,
+            None,
+            false,
+            None,
+            Some("messages"),
+            None,
+            None,
+            None,
+            None
+        ));
+        assert!(!passes_filter(
+            json,
+            None,
+            false,
+            None,
+            Some("/v2"),
+            None,
+            None,
+            None,
+            None
+        ));
     }
 
     #[test]
     fn passes_filter_method() {
         let json_get = r#"{"ts":1,"zone":2,"method":"GET","host":"example.com","path":"/","status":200,"bytes":0,"duration_ms":1}"#;
         let json_post = r#"{"ts":2,"zone":1,"method":"POST","host":"api.anthropic.com","path":"/v1/messages","status":200,"bytes":0,"duration_ms":1}"#;
-        assert!(passes_filter(json_get, None, false, None, None, Some("GET"), None, None, None));
-        assert!(passes_filter(json_get, None, false, None, None, Some("get"), None, None, None));  // case-insensitive
-        assert!(!passes_filter(json_get, None, false, None, None, Some("POST"), None, None, None));
-        assert!(passes_filter(json_post, None, false, None, None, Some("POST"), None, None, None));
+        assert!(passes_filter(
+            json_get,
+            None,
+            false,
+            None,
+            None,
+            Some("GET"),
+            None,
+            None,
+            None
+        ));
+        assert!(passes_filter(
+            json_get,
+            None,
+            false,
+            None,
+            None,
+            Some("get"),
+            None,
+            None,
+            None
+        )); // case-insensitive
+        assert!(!passes_filter(
+            json_get,
+            None,
+            false,
+            None,
+            None,
+            Some("POST"),
+            None,
+            None,
+            None
+        ));
+        assert!(passes_filter(
+            json_post,
+            None,
+            false,
+            None,
+            None,
+            Some("POST"),
+            None,
+            None,
+            None
+        ));
     }
 
     #[test]
     fn passes_filter_since() {
         let old = r#"{"ts":1000,"zone":1,"method":"GET","host":"a.com","path":"/","status":200,"bytes":0,"duration_ms":1}"#;
         let new_ = r#"{"ts":9999999999,"zone":1,"method":"GET","host":"a.com","path":"/","status":200,"bytes":0,"duration_ms":1}"#;
-        assert!(!passes_filter(old, None, false, None, None, None, None, None, Some(5000)));
-        assert!(passes_filter(new_, None, false, None, None, None, None, None, Some(5000)));
-        assert!(passes_filter(old, None, false, None, None, None, None, None, None));
+        assert!(!passes_filter(
+            old,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(5000)
+        ));
+        assert!(passes_filter(
+            new_,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(5000)
+        ));
+        assert!(passes_filter(
+            old, None, false, None, None, None, None, None, None
+        ));
     }
 
     #[test]
@@ -791,9 +1230,39 @@ mod tests {
     fn passes_filter_status_exact() {
         let ok = r#"{"ts":1,"zone":1,"method":"GET","host":"a.com","path":"/","status":200,"bytes":0,"duration_ms":1}"#;
         let nf = r#"{"ts":1,"zone":2,"method":"GET","host":"a.com","path":"/x","status":404,"bytes":0,"duration_ms":1}"#;
-        assert!(passes_filter(ok, None, false, None, None, None, Some("200"), None, None));
-        assert!(!passes_filter(ok, None, false, None, None, None, Some("404"), None, None));
-        assert!(passes_filter(nf, None, false, None, None, None, Some("404"), None, None));
+        assert!(passes_filter(
+            ok,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("200"),
+            None,
+            None
+        ));
+        assert!(!passes_filter(
+            ok,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("404"),
+            None,
+            None
+        ));
+        assert!(passes_filter(
+            nf,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("404"),
+            None,
+            None
+        ));
     }
 
     #[test]
@@ -802,22 +1271,84 @@ mod tests {
         let err = r#"{"ts":1,"zone":1,"method":"GET","host":"a.com","path":"/","status":500,"bytes":0,"duration_ms":1}"#;
         let nf = r#"{"ts":1,"zone":2,"method":"GET","host":"a.com","path":"/x","status":404,"bytes":0,"duration_ms":1}"#;
         // "2xx" matches 200.
-        assert!(passes_filter(ok, None, false, None, None, None, Some("2xx"), None, None));
-        assert!(!passes_filter(err, None, false, None, None, None, Some("2xx"), None, None));
+        assert!(passes_filter(
+            ok,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("2xx"),
+            None,
+            None
+        ));
+        assert!(!passes_filter(
+            err,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("2xx"),
+            None,
+            None
+        ));
         // "4xx" matches 404.
-        assert!(passes_filter(nf, None, false, None, None, None, Some("4xx"), None, None));
-        assert!(!passes_filter(ok, None, false, None, None, None, Some("4xx"), None, None));
+        assert!(passes_filter(
+            nf,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("4xx"),
+            None,
+            None
+        ));
+        assert!(!passes_filter(
+            ok,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("4xx"),
+            None,
+            None
+        ));
         // "5xx" matches 500.
-        assert!(passes_filter(err, None, false, None, None, None, Some("5xx"), None, None));
+        assert!(passes_filter(
+            err,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("5xx"),
+            None,
+            None
+        ));
     }
 
     #[test]
     fn passes_filter_status_blocked_entry_no_status() {
         // Blocked entries lack a "status" field; should not match numeric filter.
         let blk = r#"{"ts":1,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}"#;
-        assert!(!passes_filter(blk, None, false, None, None, None, Some("200"), None, None));
+        assert!(!passes_filter(
+            blk,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some("200"),
+            None,
+            None
+        ));
         // But no filter passes everything.
-        assert!(passes_filter(blk, None, false, None, None, None, None, None, None));
+        assert!(passes_filter(
+            blk, None, false, None, None, None, None, None, None
+        ));
     }
 
     #[test]
@@ -826,13 +1357,63 @@ mod tests {
         let blk2 = r#"{"ts":2,"zone":2,"method":"POST","host":"pub.com","path":"/","blocked":true,"reason":"method_not_allowed","duration_ms":1}"#;
         let ok = r#"{"ts":3,"zone":1,"method":"GET","host":"a.com","path":"/","status":200,"bytes":0,"duration_ms":1}"#;
         // Exact match on reason
-        assert!(passes_filter(blk, None, false, None, None, None, None, Some("zone3_blocked"), None));
-        assert!(!passes_filter(blk, None, false, None, None, None, None, Some("method_not_allowed"), None));
-        assert!(passes_filter(blk2, None, false, None, None, None, None, Some("method_not_allowed"), None));
+        assert!(passes_filter(
+            blk,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some("zone3_blocked"),
+            None
+        ));
+        assert!(!passes_filter(
+            blk,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some("method_not_allowed"),
+            None
+        ));
+        assert!(passes_filter(
+            blk2,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some("method_not_allowed"),
+            None
+        ));
         // Non-blocked entries never match a reason filter
-        assert!(!passes_filter(ok, None, false, None, None, None, None, Some("zone3_blocked"), None));
+        assert!(!passes_filter(
+            ok,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some("zone3_blocked"),
+            None
+        ));
         // Case-insensitive
-        assert!(passes_filter(blk, None, false, None, None, None, None, Some("ZONE3_BLOCKED"), None));
+        assert!(passes_filter(
+            blk,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            Some("ZONE3_BLOCKED"),
+            None
+        ));
     }
 
     // ── status breakdown classification tests ─────────────────────────────────
@@ -858,7 +1439,7 @@ mod tests {
         assert_eq!(classify_status(429), "4xx");
         assert_eq!(classify_status(500), "5xx");
         assert_eq!(classify_status(503), "5xx");
-        assert_eq!(classify_status(0),   "other");
+        assert_eq!(classify_status(0), "other");
     }
 
     #[test]
@@ -903,14 +1484,48 @@ mod tests {
     #[test]
     fn log_count_mode_returns_zero() {
         let dir = write_log(&[REQ, BLK, Z2]);
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, false, None, None, None, None, None, None, false, false, true), 0);
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                true
+            ),
+            0
+        );
     }
 
     #[test]
     fn log_count_with_zone_filter() {
         let dir = write_log(&[REQ, BLK, Z2]);
         // Count only Zone 2 entries
-        assert_eq!(cmd_log(dir.path().to_path_buf(), None, Some(2), false, None, None, None, None, None, None, false, false, true), 0);
+        assert_eq!(
+            cmd_log(
+                dir.path().to_path_buf(),
+                None,
+                Some(2),
+                false,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                true
+            ),
+            0
+        );
     }
 
     #[test]
@@ -959,7 +1574,10 @@ mod tests {
         ];
         let dir = write_log(entries);
         // Threshold far in the future → all entries filtered out.
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(9999999999), false), 0);
+        assert_eq!(
+            cmd_stats(dir.path().to_path_buf(), Some(9999999999), false),
+            0
+        );
     }
 
     #[test]

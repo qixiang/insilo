@@ -23,7 +23,11 @@ pub fn doctor(config_path: Option<&PathBuf>) -> i32 {
             Status::Warning => ("⚠", yel),
             Status::Error => ("✗", red),
         };
-        let _ = write!(out, "  {color_code}{icon}{rst}  {:<18}  {}", c.name, c.value);
+        let _ = write!(
+            out,
+            "  {color_code}{icon}{rst}  {:<18}  {}",
+            c.name, c.value
+        );
         if !c.detail.is_empty() {
             let _ = write!(out, "  {dim}{}{rst}", c.detail);
         }
@@ -32,17 +36,26 @@ pub fn doctor(config_path: Option<&PathBuf>) -> i32 {
     let _ = writeln!(out);
 
     let errors = checks.iter().filter(|c| c.status == Status::Error).count();
-    let warnings = checks.iter().filter(|c| c.status == Status::Warning).count();
+    let warnings = checks
+        .iter()
+        .filter(|c| c.status == Status::Warning)
+        .count();
     if errors == 0 && warnings == 0 {
         let _ = writeln!(out, "{grn}All checks passed.{rst}");
     } else {
-        let _ = writeln!(out, "{errors} error{}, {warnings} warning{}.",
+        let _ = writeln!(
+            out,
+            "{errors} error{}, {warnings} warning{}.",
             if errors == 1 { "" } else { "s" },
             if warnings == 1 { "" } else { "s" },
         );
     }
 
-    if has_error { 1 } else { 0 }
+    if has_error {
+        1
+    } else {
+        0
+    }
 }
 
 // ── Check infrastructure ──────────────────────────────────────────────────────
@@ -65,15 +78,30 @@ pub struct Check {
 
 impl Check {
     fn ok(name: &'static str, value: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { name, value: value.into(), detail: detail.into(), status: Status::Ok }
+        Self {
+            name,
+            value: value.into(),
+            detail: detail.into(),
+            status: Status::Ok,
+        }
     }
 
     fn warn(name: &'static str, value: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { name, value: value.into(), detail: detail.into(), status: Status::Warning }
+        Self {
+            name,
+            value: value.into(),
+            detail: detail.into(),
+            status: Status::Warning,
+        }
     }
 
     fn error(name: &'static str, value: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { name, value: value.into(), detail: detail.into(), status: Status::Error }
+        Self {
+            name,
+            value: value.into(),
+            detail: detail.into(),
+            status: Status::Error,
+        }
     }
 }
 
@@ -109,7 +137,11 @@ pub fn parse_kernel_version(s: &str) -> (u32, u32) {
     // Minor may have a suffix like "15.0-58-generic" — take leading digits.
     let minor: u32 = parts
         .next()
-        .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+        .map(|p| {
+            p.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+        })
         .and_then(|p| p.parse().ok())
         .unwrap_or(0);
     (major, minor)
@@ -165,9 +197,17 @@ fn check_seccomp() -> Check {
     let has_field = status_text.lines().any(|l| l.starts_with("Seccomp:"));
 
     if has_field {
-        Check::ok("seccomp", "available", "syscall allowlist enforcement supported")
+        Check::ok(
+            "seccomp",
+            "available",
+            "syscall allowlist enforcement supported",
+        )
     } else {
-        Check::error("seccomp", "not available", "recompile kernel with CONFIG_SECCOMP_FILTER")
+        Check::error(
+            "seccomp",
+            "not available",
+            "recompile kernel with CONFIG_SECCOMP_FILTER",
+        )
     }
 }
 
@@ -207,7 +247,11 @@ pub fn effective_cap_mask() -> Option<u64> {
 
 fn check_nftables() -> Check {
     match find_on_path("nft") {
-        Some(p) => Check::ok("nftables", p.display().to_string(), "required for network namespace mode"),
+        Some(p) => Check::ok(
+            "nftables",
+            p.display().to_string(),
+            "required for network namespace mode",
+        ),
         None => Check::warn(
             "nftables",
             "not found",
@@ -239,7 +283,11 @@ fn check_workspace(config_path: &Path) -> Check {
                     "does not exist — create before running",
                 )
             } else if !ws.is_dir() {
-                Check::error("workspace", ws.display().to_string(), "exists but is not a directory")
+                Check::error(
+                    "workspace",
+                    ws.display().to_string(),
+                    "exists but is not a directory",
+                )
             } else {
                 Check::ok("workspace", ws.display().to_string(), "exists")
             }

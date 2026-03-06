@@ -6,17 +6,20 @@ use std::{
 };
 
 use insilo_proxy::{
-    Zone2Limiter,
     access_log::AccessLog,
     ca::CaConfig,
-    dns::{DnsFilter, serve_on_socket},
+    dns::{serve_on_socket, DnsFilter},
     proxy::serve_on_listener,
     secret::SecretVault,
     zone::{Zone1PathRule as ProxyZone1PathRule, ZoneClassifier},
+    Zone2Limiter,
 };
 use insilo_sandbox::{
     landlock::{apply as landlock_apply, LandlockConfig},
-    namespace::{drop_all_capabilities, enter_user_net_ns, sync_signal, sync_wait, write_uid_gid_maps, SyncPipe},
+    namespace::{
+        drop_all_capabilities, enter_user_net_ns, sync_signal, sync_wait, write_uid_gid_maps,
+        SyncPipe,
+    },
     netns::NetnsSetup,
     seccomp::{apply as seccomp_apply, SeccompConfig, SeccompProfile},
 };
@@ -68,8 +71,9 @@ impl McpJsonGuard {
         auto_deny_rules: &[crate::config::GateAutoApproveRule],
         allowed_tools: &[String],
     ) -> anyhow::Result<Self> {
-        let workspace_canon =
-            workspace.canonicalize().unwrap_or_else(|_| workspace.to_path_buf());
+        let workspace_canon = workspace
+            .canonicalize()
+            .unwrap_or_else(|_| workspace.to_path_buf());
         let path = workspace_canon.join(".mcp.json");
         let log_path = workspace_canon.join("insilo-gate.jsonl");
 
@@ -85,7 +89,11 @@ impl McpJsonGuard {
                     gate_binary.display()
                 );
             }
-            return Ok(Self { created: None, log_path, log_start_offset });
+            return Ok(Self {
+                created: None,
+                log_path,
+                log_start_offset,
+            });
         }
 
         // Build the env block for the MCP server entry.
@@ -143,7 +151,11 @@ impl McpJsonGuard {
         let json_str = serde_json::to_string_pretty(&mcp)?;
         std::fs::write(&path, format!("{json_str}\n"))?;
         info!(path = %path.display(), log = %log_path.display(), "gate: wrote .mcp.json");
-        Ok(Self { created: Some(path), log_path, log_start_offset })
+        Ok(Self {
+            created: Some(path),
+            log_path,
+            log_start_offset,
+        })
     }
 
     /// Print a one-line gate session summary to stderr.
@@ -211,9 +223,18 @@ fn session_counts(
     }
 
     let total = entries.len();
-    let approved = entries.iter().filter(|e| e["decision"] == "approved").count();
-    let auto_approved = entries.iter().filter(|e| e["auto"].as_bool() == Some(true)).count();
-    let auto_denied = entries.iter().filter(|e| e["auto_deny"].as_bool() == Some(true)).count();
+    let approved = entries
+        .iter()
+        .filter(|e| e["decision"] == "approved")
+        .count();
+    let auto_approved = entries
+        .iter()
+        .filter(|e| e["auto"].as_bool() == Some(true))
+        .count();
+    let auto_denied = entries
+        .iter()
+        .filter(|e| e["auto_deny"].as_bool() == Some(true))
+        .count();
     Some((total, approved, auto_approved, auto_denied))
 }
 
@@ -249,9 +270,7 @@ fn validate_or_create_workspace(ws: &std::path::Path) -> anyhow::Result<()> {
 /// Parse a `--zone1-path-rule` value like `api.anthropic.com:/v1/messages,/v1/models`.
 fn parse_zone1_path_rule(raw: &str) -> anyhow::Result<(String, Vec<String>)> {
     let Some((host, paths_str)) = raw.split_once(':') else {
-        anyhow::bail!(
-            "invalid --zone1-path-rule format: {raw:?} — expected HOST:/path1,/path2"
-        );
+        anyhow::bail!("invalid --zone1-path-rule format: {raw:?} — expected HOST:/path1,/path2");
     };
     let host = host.trim().to_string();
     if host.is_empty() {
@@ -263,9 +282,7 @@ fn parse_zone1_path_rule(raw: &str) -> anyhow::Result<(String, Vec<String>)> {
         .filter(|p| !p.is_empty())
         .collect();
     if paths.is_empty() {
-        anyhow::bail!(
-            "--zone1-path-rule {host}: no paths provided after colon"
-        );
+        anyhow::bail!("--zone1-path-rule {host}: no paths provided after colon");
     }
     Ok((host, paths))
 }
@@ -334,14 +351,21 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     for raw in &args.zone1_path_rule {
         let (host, paths) = parse_zone1_path_rule(raw)?;
         // Merge: if a rule for this host already exists, extend its paths.
-        if let Some(existing) = cfg.network.zone1_path_rules.iter_mut().find(|r| r.host == host) {
+        if let Some(existing) = cfg
+            .network
+            .zone1_path_rules
+            .iter_mut()
+            .find(|r| r.host == host)
+        {
             for p in &paths {
                 if !existing.paths.contains(p) {
                     existing.paths.push(p.clone());
                 }
             }
         } else {
-            cfg.network.zone1_path_rules.push(crate::config::Zone1PathRule { host, paths });
+            cfg.network
+                .zone1_path_rules
+                .push(crate::config::Zone1PathRule { host, paths });
         }
     }
     for domain in &args.zone2_allow {
@@ -390,9 +414,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         }
     }
     for kv in &args.secret {
-        let (key, val) = kv.split_once('=').ok_or_else(|| {
-            anyhow::anyhow!("--secret {:?} must be KEY=VALUE", kv)
-        })?;
+        let (key, val) = kv
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--secret {:?} must be KEY=VALUE", kv))?;
         cfg.secrets.insert(key.to_string(), val.to_string());
     }
 
@@ -482,16 +506,17 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         .network
         .zone1_path_rules
         .iter()
-        .map(|r| ProxyZone1PathRule { host: r.host.clone(), paths: r.paths.clone() })
+        .map(|r| ProxyZone1PathRule {
+            host: r.host.clone(),
+            paths: r.paths.clone(),
+        })
         .collect();
 
-    let classifier = ZoneClassifier::new(
-        cfg.network.allow_hosts.clone(),
-        cfg.network.zone2_enabled,
-    )
-    .with_zone2_allow_domains(cfg.network.zone2_allow_domains.clone())
-    .with_zone1_path_rules(zone1_path_rules)
-    .with_blocked_hosts(cfg.network.blocked_hosts.clone());
+    let classifier =
+        ZoneClassifier::new(cfg.network.allow_hosts.clone(), cfg.network.zone2_enabled)
+            .with_zone2_allow_domains(cfg.network.zone2_allow_domains.clone())
+            .with_zone1_path_rules(zone1_path_rules)
+            .with_blocked_hosts(cfg.network.blocked_hosts.clone());
 
     let namespace_enabled = cfg.security.network_namespace;
 
@@ -499,7 +524,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     // Network namespace: bind on 0.0.0.0 so the proxy is reachable from the child
     // namespace via the veth host IP (10.9.0.1).
     // Default mode: bind on loopback only.
-    let bind_host = if namespace_enabled { "0.0.0.0" } else { "127.0.0.1" };
+    let bind_host = if namespace_enabled {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
 
     let proxy_std = {
         let l = std::net::TcpListener::bind(format!("{bind_host}:0"))?;
@@ -531,7 +560,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     // sandboxed agent can exec() it.
 
     let mut extra_ro_paths: Vec<PathBuf> = read_only_resolved;
-    let _mcp_guard;  // held until run_inner returns (after child exits)
+    let _mcp_guard; // held until run_inner returns (after child exits)
 
     if cfg.gate.enabled {
         let gate_bin = find_gate_binary()?;
@@ -555,8 +584,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     // Parse --timeout (CLI overrides config).
     let timeout_str = args.timeout.as_deref().or(cfg.sandbox.timeout.as_deref());
     let timeout_duration = if let Some(t) = timeout_str {
-        let secs = crate::commands::gate::parse_since(t)
-            .ok_or_else(|| anyhow::anyhow!("invalid timeout {:?} — expected e.g. 30m, 2h, 90s", t))?;
+        let secs = crate::commands::gate::parse_since(t).ok_or_else(|| {
+            anyhow::anyhow!("invalid timeout {:?} — expected e.g. 30m, 2h, 90s", t)
+        })?;
         if secs == 0 {
             anyhow::bail!("timeout must be > 0");
         }
@@ -580,7 +610,15 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
 
     if !args.quiet {
         let session_name = args.name.as_deref().or(cfg.sandbox.name.as_deref());
-        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration, landlock_enabled, session_name, &args.cmd);
+        print_startup_banner(
+            &cfg,
+            proxy_port,
+            dns_port,
+            timeout_duration,
+            landlock_enabled,
+            session_name,
+            &args.cmd,
+        );
     }
 
     // ── Build child Command ─────────────────────────────────────────────────
@@ -630,7 +668,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
 
     // Record proxy log byte offset now (before workspace is moved into run fn).
     let proxy_log_path = workspace.join("insilo-proxy.jsonl");
-    let proxy_log_start = std::fs::metadata(&proxy_log_path).map(|m| m.len()).unwrap_or(0);
+    let proxy_log_start = std::fs::metadata(&proxy_log_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
 
     // Zone 2 session rate limiter (None when both limits are unset).
     let zone2_limiter: Option<Arc<Zone2Limiter>> =
@@ -665,7 +705,23 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             args.pid_file.as_deref(),
         )
     } else {
-        run_default(cmd, workspace, seccomp_enabled, landlock_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, extra_rw_resolved, ca_file, zone2_limiter, timeout_duration, args.pid_file.as_deref())
+        run_default(
+            cmd,
+            workspace,
+            seccomp_enabled,
+            landlock_enabled,
+            proxy_std,
+            dns_std,
+            classifier,
+            vault,
+            ca,
+            extra_ro_paths,
+            extra_rw_resolved,
+            ca_file,
+            zone2_limiter,
+            timeout_duration,
+            args.pid_file.as_deref(),
+        )
     };
 
     let elapsed = session_start.elapsed();
@@ -705,7 +761,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
 fn print_proxy_session_summary(log_path: &std::path::Path, start_offset: u64) {
     use std::io::{Read, Seek, SeekFrom};
 
-    let Ok(mut f) = std::fs::File::open(log_path) else { return };
+    let Ok(mut f) = std::fs::File::open(log_path) else {
+        return;
+    };
     f.seek(SeekFrom::Start(start_offset)).ok();
     let mut buf = String::new();
     if f.read_to_string(&mut buf).is_err() {
@@ -723,10 +781,22 @@ fn print_proxy_session_summary(log_path: &std::path::Path, start_offset: u64) {
     }
 
     let total = entries.len();
-    let zone1 = entries.iter().filter(|e| e["zone"].as_u64() == Some(1)).count();
-    let zone2 = entries.iter().filter(|e| e["zone"].as_u64() == Some(2)).count();
-    let zone3 = entries.iter().filter(|e| e["zone"].as_u64() == Some(3)).count();
-    let blocked = entries.iter().filter(|e| e["blocked"].as_bool() == Some(true)).count();
+    let zone1 = entries
+        .iter()
+        .filter(|e| e["zone"].as_u64() == Some(1))
+        .count();
+    let zone2 = entries
+        .iter()
+        .filter(|e| e["zone"].as_u64() == Some(2))
+        .count();
+    let zone3 = entries
+        .iter()
+        .filter(|e| e["zone"].as_u64() == Some(3))
+        .count();
+    let blocked = entries
+        .iter()
+        .filter(|e| e["blocked"].as_bool() == Some(true))
+        .count();
     let total_bytes: u64 = entries.iter().filter_map(|e| e["bytes"].as_u64()).sum();
     let bytes_str = fmt_proxy_bytes(total_bytes);
 
@@ -792,57 +862,102 @@ fn fmt_proxy_bytes(bytes: u64) -> String {
 }
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
-fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>, landlock_enabled: bool, session_name: Option<&str>, cmd: &[String]) {
+fn print_startup_banner(
+    cfg: &Config,
+    proxy_port: u16,
+    dns_port: u16,
+    timeout: Option<std::time::Duration>,
+    landlock_enabled: bool,
+    session_name: Option<&str>,
+    cmd: &[String],
+) {
     use std::io::Write;
 
     let color = super::color::use_color(&std::io::stderr());
     let mut err = std::io::stderr().lock();
 
     let (bold, dim, grn, red, cyn, rst) = if color {
-        ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[36m", "\x1b[0m")
+        (
+            "\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[36m", "\x1b[0m",
+        )
     } else {
         ("", "", "", "", "", "")
     };
 
-    let on  = format!("{grn}enabled{rst}");
+    let on = format!("{grn}enabled{rst}");
     let off = format!("{red}disabled{rst}");
 
-    let ws = cfg.sandbox.workspace.canonicalize()
+    let ws = cfg
+        .sandbox
+        .workspace
+        .canonicalize()
         .unwrap_or_else(|_| cfg.sandbox.workspace.clone());
 
-    let name_str = session_name.map(|n| format!("  {cyn}{n}{rst}")).unwrap_or_default();
-    let _ = writeln!(err, "{bold}insilo sandbox{rst}{name_str}  {dim}proxy :{proxy_port}  dns :{dns_port}{rst}");
+    let name_str = session_name
+        .map(|n| format!("  {cyn}{n}{rst}"))
+        .unwrap_or_default();
+    let _ = writeln!(
+        err,
+        "{bold}insilo sandbox{rst}{name_str}  {dim}proxy :{proxy_port}  dns :{dns_port}{rst}"
+    );
 
     // Command being sandboxed.
-    let cmd_display = cmd.iter().map(|a| {
-        if a.contains(' ') || a.contains('"') || a.contains('\'') || a.is_empty() {
-            format!("{a:?}")
-        } else {
-            a.clone()
-        }
-    }).collect::<Vec<_>>().join(" ");
+    let cmd_display = cmd
+        .iter()
+        .map(|a| {
+            if a.contains(' ') || a.contains('"') || a.contains('\'') || a.is_empty() {
+                format!("{a:?}")
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     let _ = writeln!(err, "  {dim}${rst} {cmd_display}");
 
     let _ = writeln!(err, "  workspace  {}", ws.display());
 
     // Extra Landlock paths (from config + CLI).
     if !cfg.sandbox.read_only_paths.is_empty() {
-        let paths: Vec<String> = cfg.sandbox.read_only_paths.iter().map(|p| p.display().to_string()).collect();
+        let paths: Vec<String> = cfg
+            .sandbox
+            .read_only_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
         let _ = writeln!(err, "  {dim}read-only  {}{rst}", paths.join(", "));
     }
     if !cfg.sandbox.rw_paths.is_empty() {
-        let paths: Vec<String> = cfg.sandbox.rw_paths.iter().map(|p| p.display().to_string()).collect();
+        let paths: Vec<String> = cfg
+            .sandbox
+            .rw_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
         let _ = writeln!(err, "  {dim}read-write {}{rst}", paths.join(", "));
     }
 
     // Zone 1 — compact host list (truncate at 3).
     if cfg.network.allow_hosts.is_empty() {
-        let _ = writeln!(err, "  {cyn}zone 1{rst}     {dim}(no hosts — all external APIs blocked){rst}");
+        let _ = writeln!(
+            err,
+            "  {cyn}zone 1{rst}     {dim}(no hosts — all external APIs blocked){rst}"
+        );
     } else {
         let n = cfg.network.allow_hosts.len();
-        let visible: Vec<&str> = cfg.network.allow_hosts.iter().map(String::as_str).take(3).collect();
+        let visible: Vec<&str> = cfg
+            .network
+            .allow_hosts
+            .iter()
+            .map(String::as_str)
+            .take(3)
+            .collect();
         let hosts_str = visible.join(", ");
-        let suffix = if n > 3 { format!(" {dim}+{} more{rst}", n - 3) } else { String::new() };
+        let suffix = if n > 3 {
+            format!(" {dim}+{} more{rst}", n - 3)
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             err,
             "  {cyn}zone 1{rst}     {grn}{hosts_str}{rst}{suffix}  {dim}({n} host{}){rst}",
@@ -867,9 +982,18 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
         let mut z2_extras: Vec<String> = Vec::new();
         if !cfg.network.zone2_allow_domains.is_empty() {
             let n = cfg.network.zone2_allow_domains.len();
-            let visible: Vec<&str> =
-                cfg.network.zone2_allow_domains.iter().map(String::as_str).take(3).collect();
-            let suffix = if n > 3 { format!("+{} more", n - 3) } else { String::new() };
+            let visible: Vec<&str> = cfg
+                .network
+                .zone2_allow_domains
+                .iter()
+                .map(String::as_str)
+                .take(3)
+                .collect();
+            let suffix = if n > 3 {
+                format!("+{} more", n - 3)
+            } else {
+                String::new()
+            };
             let list = if suffix.is_empty() {
                 visible.join(", ")
             } else {
@@ -888,36 +1012,73 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
         } else {
             format!("  {dim}({}){rst}", z2_extras.join(", "))
         };
-        let _ = writeln!(err, "  {cyn}zone 2{rst}     {on}  {dim}(GET/HEAD only, auth stripped){rst}{z2_extra}");
+        let _ = writeln!(
+            err,
+            "  {cyn}zone 2{rst}     {on}  {dim}(GET/HEAD only, auth stripped){rst}{z2_extra}"
+        );
     } else {
         let _ = writeln!(err, "  {cyn}zone 2{rst}     {off}");
     }
 
     // Zone 3 is always blocked — mention it so users know it's not an omission.
-    let _ = writeln!(err, "  {cyn}zone 3{rst}     {red}blocked{rst}  {dim}(internal IPs, localhost){rst}");
+    let _ = writeln!(
+        err,
+        "  {cyn}zone 3{rst}     {red}blocked{rst}  {dim}(internal IPs, localhost){rst}"
+    );
     if !cfg.network.blocked_hosts.is_empty() {
         let n = cfg.network.blocked_hosts.len();
-        let visible: Vec<&str> = cfg.network.blocked_hosts.iter().map(String::as_str).take(5).collect();
+        let visible: Vec<&str> = cfg
+            .network
+            .blocked_hosts
+            .iter()
+            .map(String::as_str)
+            .take(5)
+            .collect();
         let hosts_str = visible.join(", ");
-        let suffix = if n > 5 { format!(" +{} more", n - 5) } else { String::new() };
+        let suffix = if n > 5 {
+            format!(" +{} more", n - 5)
+        } else {
+            String::new()
+        };
         let _ = writeln!(err, "  {red}deny{rst}       {hosts_str}{suffix}");
     }
 
     // Security features.
-    let ns_str = if cfg.security.network_namespace { on.as_str() } else { off.as_str() };
-    let sc_str = if cfg.security.seccomp { on.as_str() } else { off.as_str() };
+    let ns_str = if cfg.security.network_namespace {
+        on.as_str()
+    } else {
+        off.as_str()
+    };
+    let sc_str = if cfg.security.seccomp {
+        on.as_str()
+    } else {
+        off.as_str()
+    };
     let timeout_str = if let Some(dur) = timeout {
         let secs = dur.as_secs();
         let h = secs / 3600;
         let m = (secs % 3600) / 60;
         let s = secs % 60;
-        let formatted = if h > 0 { format!("{h}h{m}m") } else if m > 0 { format!("{m}m{s}s") } else { format!("{s}s") };
+        let formatted = if h > 0 {
+            format!("{h}h{m}m")
+        } else if m > 0 {
+            format!("{m}m{s}s")
+        } else {
+            format!("{s}s")
+        };
         format!("    timeout  {formatted}")
     } else {
         String::new()
     };
-    let ll_str = if landlock_enabled { on.as_str() } else { off.as_str() };
-    let _ = writeln!(err, "  namespace  {ns_str}    seccomp  {sc_str}    landlock  {ll_str}{timeout_str}");
+    let ll_str = if landlock_enabled {
+        on.as_str()
+    } else {
+        off.as_str()
+    };
+    let _ = writeln!(
+        err,
+        "  namespace  {ns_str}    seccomp  {sc_str}    landlock  {ll_str}{timeout_str}"
+    );
 
     // Gate.
     if cfg.gate.enabled {
@@ -952,8 +1113,16 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
     if n_secrets > 0 {
         let keys: Vec<&str> = cfg.secrets.keys().map(String::as_str).take(3).collect();
         let keys_str = keys.join(", ");
-        let suffix = if n_secrets > 3 { format!(" +{} more", n_secrets - 3) } else { String::new() };
-        let _ = writeln!(err, "  secrets    {dim}{keys_str}{suffix}  ({n_secrets} key{}){rst}", if n_secrets == 1 { "" } else { "s" });
+        let suffix = if n_secrets > 3 {
+            format!(" +{} more", n_secrets - 3)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            err,
+            "  secrets    {dim}{keys_str}{suffix}  ({n_secrets} key{}){rst}",
+            if n_secrets == 1 { "" } else { "s" }
+        );
     }
     if !cfg.sandbox.inherit_env.is_empty() {
         let vars = cfg.sandbox.inherit_env.join(", ");
@@ -963,6 +1132,7 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
 
 // ── Default: Command::spawn() + pre_exec (Landlock + seccomp, no namespace) ─
 
+#[allow(clippy::too_many_arguments)]
 fn run_default(
     mut cmd: std::process::Command,
     workspace: std::path::PathBuf,
@@ -989,13 +1159,13 @@ fn run_default(
     unsafe {
         cmd.pre_exec(move || {
             if landlock_enabled {
-                landlock_apply(&ll_cfg)
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                landlock_apply(&ll_cfg).map_err(|e| std::io::Error::other(e.to_string()))?;
             }
             if seccomp_enabled {
-                let sc_cfg = SeccompConfig { profile: SeccompProfile::Strict };
-                seccomp_apply(&sc_cfg)
-                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                let sc_cfg = SeccompConfig {
+                    profile: SeccompProfile::Strict,
+                };
+                seccomp_apply(&sc_cfg).map_err(|e| std::io::Error::other(e.to_string()))?;
             }
             Ok(())
         });
@@ -1013,13 +1183,22 @@ fn run_default(
         .map_err(|e| warn!("proxy access log open failed: {e}"))
         .ok();
 
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
 
     let exit_code = rt.block_on(async move {
         let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
         let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-        serve_on_listener(proxy_listener, classifier.clone(), vault, ca, access_log, zone2_limiter.clone());
+        serve_on_listener(
+            proxy_listener,
+            classifier.clone(),
+            vault,
+            ca,
+            access_log,
+            zone2_limiter.clone(),
+        );
         serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
         let mut child = child;
@@ -1050,7 +1229,7 @@ fn run_default(
 
 /// Send SIGTERM to a child process, wait 5 seconds, then SIGKILL if still alive.
 fn kill_child_graceful(pid: u32) {
-    use nix::sys::signal::{Signal, kill};
+    use nix::sys::signal::{kill, Signal};
     use nix::unistd::Pid;
 
     let nix_pid = Pid::from_raw(pid as i32);
@@ -1080,6 +1259,7 @@ fn kill_child_graceful(pid: u32) {
 // child uses cmd.exec() (exec-in-place, no second fork) after the network
 // namespace is fully configured.
 
+#[allow(clippy::too_many_arguments)]
 fn run_with_namespace(
     mut cmd: std::process::Command,
     seccomp_enabled: bool,
@@ -1098,7 +1278,7 @@ fn run_with_namespace(
     timeout: Option<std::time::Duration>,
     pid_file: Option<&std::path::Path>,
 ) -> anyhow::Result<i32> {
-    use nix::unistd::{ForkResult, fork};
+    use nix::unistd::{fork, ForkResult};
 
     // Two sync pipes:
     //   child_rdy: child → parent (child has called unshare, parent can write uid/gid maps)
@@ -1107,14 +1287,13 @@ fn run_with_namespace(
     let parent_rdy = SyncPipe::new()?;
 
     // SAFETY: fork() is safe here — we are single-threaded (tokio not yet started).
-    let fork_result =
-        unsafe { fork() }.map_err(|e| anyhow::anyhow!("fork failed: {e}"))?;
+    let fork_result = unsafe { fork() }.map_err(|e| anyhow::anyhow!("fork failed: {e}"))?;
 
     match fork_result {
         // ── Child ──────────────────────────────────────────────────────────
         ForkResult::Child => {
             // Close the ends we don't need.
-            drop(child_rdy.child_read);    // child writes to parent_write
+            drop(child_rdy.child_read); // child writes to parent_write
             drop(parent_rdy.parent_write); // child reads from child_read
 
             // Drop all capabilities BEFORE unshare(CLONE_NEWUSER).
@@ -1170,7 +1349,9 @@ fn run_with_namespace(
 
             // Seccomp syscall filter (applied last — most restrictive).
             if seccomp_enabled {
-                let sc_cfg = SeccompConfig { profile: SeccompProfile::Strict };
+                let sc_cfg = SeccompConfig {
+                    profile: SeccompProfile::Strict,
+                };
                 if let Err(e) = seccomp_apply(&sc_cfg) {
                     eprintln!("insilo: seccomp: {e}");
                     std::process::exit(1);
@@ -1186,7 +1367,9 @@ fn run_with_namespace(
         }
 
         // ── Parent ─────────────────────────────────────────────────────────
-        ForkResult::Parent { child: child_pid_nix } => {
+        ForkResult::Parent {
+            child: child_pid_nix,
+        } => {
             let child_pid = child_pid_nix.as_raw() as u32;
 
             if let Some(pf) = pid_file {
@@ -1197,7 +1380,7 @@ fn run_with_namespace(
 
             // Close the ends we don't need.
             drop(child_rdy.parent_write); // parent reads from child_read
-            drop(parent_rdy.child_read);  // parent writes to parent_write
+            drop(parent_rdy.child_read); // parent writes to parent_write
 
             // Wait for child to signal it has called unshare().
             sync_wait(&child_rdy.child_read)
@@ -1223,8 +1406,9 @@ fn run_with_namespace(
             drop(parent_rdy.parent_write);
 
             // Start the tokio runtime and serve proxy + DNS.
-            let rt =
-                tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
 
             let access_log = AccessLog::open(&workspace.join("insilo-proxy.jsonl"))
                 .map_err(|e| warn!("proxy access log open failed: {e}"))
@@ -1234,7 +1418,14 @@ fn run_with_namespace(
                 let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
                 let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-                serve_on_listener(proxy_listener, classifier.clone(), vault, ca, access_log, zone2_limiter.clone());
+                serve_on_listener(
+                    proxy_listener,
+                    classifier.clone(),
+                    vault,
+                    ca,
+                    access_log,
+                    zone2_limiter.clone(),
+                );
                 serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
                 // Wait for the child without blocking the async runtime.
@@ -1264,7 +1455,7 @@ fn run_with_namespace(
                         }
                         _ = tokio::time::sleep(dur) => {
                             eprintln!("insilo: --timeout reached, terminating sandbox");
-                            kill_child_graceful(child_pid as u32);
+                            kill_child_graceful(child_pid);
                             Ok(124)
                         }
                     }
@@ -1307,12 +1498,15 @@ mod tests {
     fn session_counts_full_log() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("gate.jsonl");
-        write_log(&log, &[
-            serde_json::json!({"ts":1,"action":"bash","details":"ls","decision":"approved","wait_ms":10}),
-            serde_json::json!({"ts":2,"action":"bash","details":"rm -rf /","decision":"denied","wait_ms":5000}),
-            serde_json::json!({"ts":3,"action":"read_file","details":"/ws/main.rs","decision":"approved","wait_ms":0,"auto":true}),
-            serde_json::json!({"ts":4,"action":"file_delete","details":"/etc/x","decision":"denied","wait_ms":0,"auto_deny":true}),
-        ]);
+        write_log(
+            &log,
+            &[
+                serde_json::json!({"ts":1,"action":"bash","details":"ls","decision":"approved","wait_ms":10}),
+                serde_json::json!({"ts":2,"action":"bash","details":"rm -rf /","decision":"denied","wait_ms":5000}),
+                serde_json::json!({"ts":3,"action":"read_file","details":"/ws/main.rs","decision":"approved","wait_ms":0,"auto":true}),
+                serde_json::json!({"ts":4,"action":"file_delete","details":"/etc/x","decision":"denied","wait_ms":0,"auto_deny":true}),
+            ],
+        );
         let (total, approved, auto_approved, auto_denied) = session_counts(&log, 0).unwrap();
         assert_eq!(total, 4);
         assert_eq!(approved, 2);
@@ -1402,11 +1596,14 @@ mod tests {
     fn proxy_summary_counts_correctly() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("insilo-proxy.jsonl");
-        write_proxy_log(&log, &[
-            serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1","status":200,"bytes":512,"duration_ms":100}),
-            serde_json::json!({"ts":2,"zone":2,"method":"GET","host":"example.com","path":"/","status":200,"bytes":1024,"duration_ms":88}),
-            serde_json::json!({"ts":3,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}),
-        ]);
+        write_proxy_log(
+            &log,
+            &[
+                serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1","status":200,"bytes":512,"duration_ms":100}),
+                serde_json::json!({"ts":2,"zone":2,"method":"GET","host":"example.com","path":"/","status":200,"bytes":1024,"duration_ms":88}),
+                serde_json::json!({"ts":3,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}),
+            ],
+        );
         // Confirm it runs without panicking and processes all zones.
         print_proxy_session_summary(&log, 0);
     }
@@ -1415,22 +1612,38 @@ mod tests {
     fn proxy_summary_shows_block_reasons() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("insilo-proxy.jsonl");
-        write_proxy_log(&log, &[
-            serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.a.com","path":"/v1","status":200,"bytes":100,"duration_ms":10}),
-            serde_json::json!({"ts":2,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}),
-            serde_json::json!({"ts":3,"zone":2,"method":"POST","host":"pub.com","path":"/","blocked":true,"reason":"method_not_allowed","duration_ms":1}),
-            serde_json::json!({"ts":4,"zone":3,"method":"GET","host":"evil.com","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}),
-        ]);
+        write_proxy_log(
+            &log,
+            &[
+                serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.a.com","path":"/v1","status":200,"bytes":100,"duration_ms":10}),
+                serde_json::json!({"ts":2,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}),
+                serde_json::json!({"ts":3,"zone":2,"method":"POST","host":"pub.com","path":"/","blocked":true,"reason":"method_not_allowed","duration_ms":1}),
+                serde_json::json!({"ts":4,"zone":3,"method":"GET","host":"evil.com","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}),
+            ],
+        );
         // Should print both the main line and the block reason breakdown.
         print_proxy_session_summary(&log, 0);
     }
 
     // ── startup banner ────────────────────────────────────────────────────────
 
-    fn make_cfg(zone2: bool, allow_hosts: Vec<&str>, namespace: bool, seccomp: bool, gate: bool) -> Config {
+    fn make_cfg(
+        zone2: bool,
+        allow_hosts: Vec<&str>,
+        namespace: bool,
+        seccomp: bool,
+        gate: bool,
+    ) -> Config {
         use crate::config::{GateSection, NetworkSection, SandboxSection, SecuritySection};
         Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("."), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![], inherit_env: vec![] },
+            sandbox: SandboxSection {
+                workspace: std::path::PathBuf::from("."),
+                name: None,
+                timeout: None,
+                read_only_paths: vec![],
+                rw_paths: vec![],
+                inherit_env: vec![],
+            },
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
@@ -1441,15 +1654,30 @@ mod tests {
                 zone2_max_bytes: None,
             },
             secrets: Default::default(),
-            security: SecuritySection { seccomp, network_namespace: namespace, drop_capabilities: vec![] },
-            gate: GateSection { enabled: gate, ..Default::default() },
+            security: SecuritySection {
+                seccomp,
+                network_namespace: namespace,
+                drop_capabilities: vec![],
+            },
+            gate: GateSection {
+                enabled: gate,
+                ..Default::default()
+            },
         }
     }
 
     #[test]
     fn startup_banner_default_config_does_not_panic() {
         let cfg = Config::default_config();
-        print_startup_banner(&cfg, 8080, 5353, None, true, None, &["echo".into(), "hello".into()]);
+        print_startup_banner(
+            &cfg,
+            8080,
+            5353,
+            None,
+            true,
+            None,
+            &["echo".into(), "hello".into()],
+        );
     }
 
     #[test]
@@ -1460,23 +1688,56 @@ mod tests {
 
     #[test]
     fn startup_banner_many_zone1_hosts() {
-        let cfg = make_cfg(true, vec!["a.com", "b.com", "c.com", "d.com", "e.com"], false, false, false);
+        let cfg = make_cfg(
+            true,
+            vec!["a.com", "b.com", "c.com", "d.com", "e.com"],
+            false,
+            false,
+            false,
+        );
         print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()]);
     }
 
     #[test]
     fn startup_banner_gate_with_all_options() {
-        use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
+        use crate::config::{
+            GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection,
+        };
         let cfg = Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![], inherit_env: vec![] },
-            network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], blocked_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
+            sandbox: SandboxSection {
+                workspace: std::path::PathBuf::from("/tmp"),
+                name: None,
+                timeout: None,
+                read_only_paths: vec![],
+                rw_paths: vec![],
+                inherit_env: vec![],
+            },
+            network: NetworkSection {
+                zone2_enabled: false,
+                allow_hosts: vec!["api.anthropic.com".into()],
+                blocked_hosts: vec![],
+                zone1_path_rules: vec![],
+                zone2_allow_domains: vec![],
+                zone2_max_requests: None,
+                zone2_max_bytes: None,
+            },
             secrets: Default::default(),
-            security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
+            security: SecuritySection {
+                seccomp: true,
+                network_namespace: true,
+                drop_capabilities: vec![],
+            },
             gate: GateSection {
                 enabled: true,
                 timeout_secs: Some(30),
-                auto_approve: vec![GateAutoApproveRule { action: "read_file".into(), pattern: None }],
-                auto_deny: vec![GateAutoApproveRule { action: "file_delete".into(), pattern: None }],
+                auto_approve: vec![GateAutoApproveRule {
+                    action: "read_file".into(),
+                    pattern: None,
+                }],
+                auto_deny: vec![GateAutoApproveRule {
+                    action: "file_delete".into(),
+                    pattern: None,
+                }],
                 max_calls_per_minute: Some(60),
                 allowed_tools: vec!["read_file".into(), "bash".into()],
             },
@@ -1489,7 +1750,15 @@ mod tests {
         let mut cfg = make_cfg(true, vec![], false, false, false);
         cfg.sandbox.name = Some("test-session".into());
         // Config name used when no CLI name provided
-        print_startup_banner(&cfg, 1234, 5678, None, true, cfg.sandbox.name.as_deref(), &["test".into()]);
+        print_startup_banner(
+            &cfg,
+            1234,
+            5678,
+            None,
+            true,
+            cfg.sandbox.name.as_deref(),
+            &["test".into()],
+        );
     }
 
     // ── validate_or_create_workspace ─────────────────────────────────────────
@@ -1543,7 +1812,9 @@ mod tests {
 
     // ── --env-file parsing ───────────────────────────────────────────────────
 
-    fn parse_env_content(content: &str) -> anyhow::Result<std::collections::HashMap<String, String>> {
+    fn parse_env_content(
+        content: &str,
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
         let mut map = std::collections::HashMap::new();
         for (lineno, line) in content.lines().enumerate() {
             let trimmed = line.trim();
@@ -1562,8 +1833,14 @@ mod tests {
     fn env_file_parses_key_value_pairs() {
         let content = "ANTHROPIC_API_KEY=sk-ant-test\nOPENAI_API_KEY=sk-openai-test\n";
         let map = parse_env_content(content).unwrap();
-        assert_eq!(map.get("ANTHROPIC_API_KEY").map(String::as_str), Some("sk-ant-test"));
-        assert_eq!(map.get("OPENAI_API_KEY").map(String::as_str), Some("sk-openai-test"));
+        assert_eq!(
+            map.get("ANTHROPIC_API_KEY").map(String::as_str),
+            Some("sk-ant-test")
+        );
+        assert_eq!(
+            map.get("OPENAI_API_KEY").map(String::as_str),
+            Some("sk-openai-test")
+        );
     }
 
     #[test]
@@ -1592,7 +1869,8 @@ mod tests {
 
     #[test]
     fn parse_zone1_path_rule_valid() {
-        let (host, paths) = parse_zone1_path_rule("api.anthropic.com:/v1/messages,/v1/models").unwrap();
+        let (host, paths) =
+            parse_zone1_path_rule("api.anthropic.com:/v1/messages,/v1/models").unwrap();
         assert_eq!(host, "api.anthropic.com");
         assert_eq!(paths, vec!["/v1/messages", "/v1/models"]);
     }
@@ -1656,7 +1934,10 @@ mod tests {
     #[test]
     fn expand_env_mixed_text() {
         std::env::set_var("INSILO_TEST_EXPAND_C", "sk-ant-123");
-        assert_eq!(expand_env_vars("Bearer $INSILO_TEST_EXPAND_C!"), "Bearer sk-ant-123!");
+        assert_eq!(
+            expand_env_vars("Bearer $INSILO_TEST_EXPAND_C!"),
+            "Bearer sk-ant-123!"
+        );
         std::env::remove_var("INSILO_TEST_EXPAND_C");
     }
 
@@ -1668,7 +1949,10 @@ mod tests {
     #[test]
     fn expand_env_braced_in_middle() {
         std::env::set_var("INSILO_TEST_EXPAND_D", "value");
-        assert_eq!(expand_env_vars("prefix-${INSILO_TEST_EXPAND_D}-suffix"), "prefix-value-suffix");
+        assert_eq!(
+            expand_env_vars("prefix-${INSILO_TEST_EXPAND_D}-suffix"),
+            "prefix-value-suffix"
+        );
         std::env::remove_var("INSILO_TEST_EXPAND_D");
     }
 
@@ -1694,22 +1978,44 @@ mod tests {
     #[test]
     fn startup_banner_with_timeout() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, Some(std::time::Duration::from_secs(1800)), true, None, &["test".into()]);
+        print_startup_banner(
+            &cfg,
+            1234,
+            5678,
+            Some(std::time::Duration::from_secs(1800)),
+            true,
+            None,
+            &["test".into()],
+        );
     }
 
     #[test]
     fn startup_banner_with_name() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true, Some("my-project"), &["claude".into()]);
+        print_startup_banner(
+            &cfg,
+            1234,
+            5678,
+            None,
+            true,
+            Some("my-project"),
+            &["claude".into()],
+        );
     }
 
     #[test]
     fn startup_banner_shows_command() {
         let cfg = make_cfg(false, vec![], false, false, false);
         // Multi-word command with an arg containing spaces should be quoted.
-        print_startup_banner(&cfg, 1234, 5678, None, true, None, &[
-            "bash".into(), "-c".into(), "echo hello world".into(),
-        ]);
+        print_startup_banner(
+            &cfg,
+            1234,
+            5678,
+            None,
+            true,
+            None,
+            &["bash".into(), "-c".into(), "echo hello world".into()],
+        );
     }
 
     #[test]

@@ -16,7 +16,10 @@ use hickory_proto::{
 use tokio::net::UdpSocket;
 use tracing::{debug, info, warn};
 
-use crate::{error::ProxyError, zone::{Zone, ZoneClassifier}};
+use crate::{
+    error::ProxyError,
+    zone::{Zone, ZoneClassifier},
+};
 
 const UPSTREAM_DNS: &str = "1.1.1.1:53";
 const MAX_UDP_PACKET: usize = 512;
@@ -54,10 +57,7 @@ impl DnsFilter {
 
 /// Bind a DNS filter on `bind_addr` and return the actual address.
 /// The server task runs in the background.
-pub async fn serve(
-    bind_addr: SocketAddr,
-    filter: DnsFilter,
-) -> Result<SocketAddr, ProxyError> {
+pub async fn serve(bind_addr: SocketAddr, filter: DnsFilter) -> Result<SocketAddr, ProxyError> {
     let socket = UdpSocket::bind(bind_addr).await?;
     let addr = socket.local_addr()?;
     info!("dns filter listening on {addr}");
@@ -72,7 +72,9 @@ pub async fn serve(
 /// Start serving on an already-bound `UdpSocket`.
 /// Used by `commands::run` to bind before fork then serve after.
 pub fn serve_on_socket(socket: UdpSocket, filter: DnsFilter) {
-    let addr = socket.local_addr().unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+    let addr = socket
+        .local_addr()
+        .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
     info!("dns filter serving on {addr}");
     tokio::spawn(async move {
         run_server(socket, filter).await;
@@ -164,11 +166,7 @@ async fn forward_query(
 }
 
 /// Send an NXDOMAIN response for the given request.
-async fn send_nxdomain(
-    request: &hickory_proto::op::Message,
-    socket: &UdpSocket,
-    peer: SocketAddr,
-) {
+async fn send_nxdomain(request: &hickory_proto::op::Message, socket: &UdpSocket, peer: SocketAddr) {
     use hickory_proto::op::Message;
 
     let mut response = Message::new();
@@ -290,6 +288,10 @@ mod tests {
         .unwrap();
 
         let rcode = rcode_from_packet(&buf[..len]).unwrap();
-        assert_eq!(rcode, ResponseCode::NXDomain, "expected NXDOMAIN for denied domain");
+        assert_eq!(
+            rcode,
+            ResponseCode::NXDomain,
+            "expected NXDOMAIN for denied domain"
+        );
     }
 }

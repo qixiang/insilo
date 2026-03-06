@@ -109,6 +109,9 @@ mod tests {
             dry_run: false,
         });
         assert_eq!(code, 0);
-        assert!(dir.path().join("insilo.toml").exists(), "config should be preserved");
+        assert!(
+            dir.path().join("insilo.toml").exists(),
+            "config should be preserved"
+        );
     }
 }

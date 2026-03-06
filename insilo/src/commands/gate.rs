@@ -1,23 +1,39 @@
 //! `insilo gate` subcommand — gate management utilities.
 
-use std::{
-    collections::HashMap,
-    io::Write,
-    path::PathBuf,
-    thread,
-    time::Duration,
-};
+use std::{collections::HashMap, io::Write, path::PathBuf, thread, time::Duration};
 
 use crate::cli::{GateArgs, GateSubcommand};
 
 pub fn gate(args: GateArgs) -> i32 {
     match args.subcommand {
-        GateSubcommand::Log { workspace, last, follow, decision, action, since, json, count } => {
-            let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
-            cmd_log(workspace, last, follow, decision, action, since_threshold, json, count)
+        GateSubcommand::Log {
+            workspace,
+            last,
+            follow,
+            decision,
+            action,
+            since,
+            json,
+            count,
+        } => {
+            let since_threshold = since.as_deref().and_then(parse_since_threshold);
+            cmd_log(
+                workspace,
+                last,
+                follow,
+                decision,
+                action,
+                since_threshold,
+                json,
+                count,
+            )
         }
-        GateSubcommand::Stats { workspace, since, json } => {
-            let since_threshold = since.as_deref().and_then(|s| parse_since_threshold(s));
+        GateSubcommand::Stats {
+            workspace,
+            since,
+            json,
+        } => {
+            let since_threshold = since.as_deref().and_then(parse_since_threshold);
             cmd_stats(workspace, since_threshold, json)
         }
     }
@@ -25,6 +41,7 @@ pub fn gate(args: GateArgs) -> i32 {
 
 // ── gate log ──────────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_log(
     workspace: PathBuf,
     last: Option<usize>,
@@ -57,18 +74,24 @@ fn cmd_log(
     // ── Read and display existing entries ─────────────────────────────────────
 
     let content = std::fs::read_to_string(&log_path).unwrap_or_default();
-    let lines: Vec<&str> = content
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
+    let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
 
-    let start = if let Some(n) = last { lines.len().saturating_sub(n) } else { 0 };
+    let start = if let Some(n) = last {
+        lines.len().saturating_sub(n)
+    } else {
+        0
+    };
 
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
     let mut matched: usize = 0;
     for line in &lines[start..] {
-        if passes_filter(line, decision.as_deref(), action.as_deref(), since_threshold) {
+        if passes_filter(
+            line,
+            decision.as_deref(),
+            action.as_deref(),
+            since_threshold,
+        ) {
             if count {
                 matched += 1;
             } else if json {
@@ -93,10 +116,14 @@ fn cmd_log(
     loop {
         thread::sleep(Duration::from_millis(200));
 
-        let Ok(mut f) = std::fs::File::open(&log_path) else { continue };
+        let Ok(mut f) = std::fs::File::open(&log_path) else {
+            continue;
+        };
         use std::io::{Read, Seek, SeekFrom};
 
-        let Ok(file_len) = f.seek(SeekFrom::End(0)) else { continue };
+        let Ok(file_len) = f.seek(SeekFrom::End(0)) else {
+            continue;
+        };
         if file_len <= byte_pos {
             continue;
         }
@@ -109,7 +136,12 @@ fn cmd_log(
         let stdout = std::io::stdout();
         let mut out = std::io::BufWriter::new(stdout.lock());
         for line in buf.lines().filter(|l| !l.trim().is_empty()) {
-            if passes_filter(line, decision.as_deref(), action.as_deref(), since_threshold) {
+            if passes_filter(
+                line,
+                decision.as_deref(),
+                action.as_deref(),
+                since_threshold,
+            ) {
                 if json {
                     let _ = writeln!(out, "{line}");
                 } else {
@@ -144,12 +176,12 @@ fn passes_filter(
     };
     if let Some(d) = decision {
         let matches = match d {
-            "auto"         => val["auto"].as_bool() == Some(true),
-            "auto_deny"    => val["auto_deny"].as_bool() == Some(true),
+            "auto" => val["auto"].as_bool() == Some(true),
+            "auto_deny" => val["auto_deny"].as_bool() == Some(true),
             "rate_limited" => val["rate_limited"].as_bool() == Some(true),
-            "tui_exited"   => val["tui_exited"].as_bool() == Some(true),
-            "not_allowed"  => val["not_allowed"].as_bool() == Some(true),
-            other          => val["decision"].as_str() == Some(other),
+            "tui_exited" => val["tui_exited"].as_bool() == Some(true),
+            "not_allowed" => val["not_allowed"].as_bool() == Some(true),
+            other => val["decision"].as_str() == Some(other),
         };
         if !matches {
             return false;
@@ -212,7 +244,10 @@ pub(super) fn parse_since(s: &str) -> Option<u64> {
 /// Returns `None` if the string is unparseable (a warning is printed to stderr).
 pub(super) fn parse_since_threshold(s: &str) -> Option<u64> {
     let ago_secs = parse_since(s).or_else(|| {
-        eprintln!("insilo: invalid --since value {:?} — expected e.g. 5m, 1h, 90s", s);
+        eprintln!(
+            "insilo: invalid --since value {:?} — expected e.g. 5m, 1h, 90s",
+            s
+        );
         None
     })?;
     let now = std::time::SystemTime::now()
@@ -241,7 +276,7 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         .filter(|l| !l.trim().is_empty())
         .filter_map(|l| serde_json::from_str(l).ok())
         .filter(|e: &serde_json::Value| {
-            since_threshold.map_or(true, |t| e["ts"].as_u64().unwrap_or(0) >= t)
+            since_threshold.is_none_or(|t| e["ts"].as_u64().unwrap_or(0) >= t)
         })
         .collect();
 
@@ -251,23 +286,38 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     }
 
     let total = entries.len();
-    let approved = entries.iter().filter(|e| e["decision"] == "approved").count();
+    let approved = entries
+        .iter()
+        .filter(|e| e["decision"] == "approved")
+        .count();
     let denied = total - approved;
-    let auto_approved =
-        entries.iter().filter(|e| e["auto"].as_bool() == Some(true)).count();
-    let auto_denied =
-        entries.iter().filter(|e| e["auto_deny"].as_bool() == Some(true)).count();
-    let rate_limited =
-        entries.iter().filter(|e| e["rate_limited"].as_bool() == Some(true)).count();
-    let tui_exited =
-        entries.iter().filter(|e| e["tui_exited"].as_bool() == Some(true)).count();
-    let not_allowed =
-        entries.iter().filter(|e| e["not_allowed"].as_bool() == Some(true)).count();
+    let auto_approved = entries
+        .iter()
+        .filter(|e| e["auto"].as_bool() == Some(true))
+        .count();
+    let auto_denied = entries
+        .iter()
+        .filter(|e| e["auto_deny"].as_bool() == Some(true))
+        .count();
+    let rate_limited = entries
+        .iter()
+        .filter(|e| e["rate_limited"].as_bool() == Some(true))
+        .count();
+    let tui_exited = entries
+        .iter()
+        .filter(|e| e["tui_exited"].as_bool() == Some(true))
+        .count();
+    let not_allowed = entries
+        .iter()
+        .filter(|e| e["not_allowed"].as_bool() == Some(true))
+        .count();
 
     // Count by action.
     let mut action_counts: HashMap<&str, usize> = HashMap::new();
     for e in &entries {
-        *action_counts.entry(e["action"].as_str().unwrap_or("?")).or_insert(0) += 1;
+        *action_counts
+            .entry(e["action"].as_str().unwrap_or("?"))
+            .or_insert(0) += 1;
     }
     let mut action_vec: Vec<(&str, usize)> = action_counts.into_iter().collect();
     action_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
@@ -289,8 +339,16 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     tool_rate_vec.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
 
     // Time span.
-    let first_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).min().unwrap_or(0);
-    let last_ts = entries.iter().filter_map(|e| e["ts"].as_u64()).max().unwrap_or(0);
+    let first_ts = entries
+        .iter()
+        .filter_map(|e| e["ts"].as_u64())
+        .min()
+        .unwrap_or(0);
+    let last_ts = entries
+        .iter()
+        .filter_map(|e| e["ts"].as_u64())
+        .max()
+        .unwrap_or(0);
 
     // ── JSON output ──────────────────────────────────────────────────────────
     if json {
@@ -325,7 +383,11 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     let mut out = std::io::BufWriter::new(stdout.lock());
 
     // ── Header ────────────────────────────────────────────────────────────────
-    writeln_dim(&mut out, color, &format!("Audit log: {}", log_path.display()));
+    writeln_dim(
+        &mut out,
+        color,
+        &format!("Audit log: {}", log_path.display()),
+    );
     let _ = writeln!(out);
 
     // ── Totals ────────────────────────────────────────────────────────────────
@@ -363,8 +425,14 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             "  \x1b[31mDenied:   {denied:<5}\x1b[0m  \x1b[2m({denied_pct:.1}%){rl_suffix}\x1b[0m"
         );
     } else {
-        let _ = writeln!(out, "  Approved: {approved:<5}  ({approved_pct:.1}%){auto_suffix}");
-        let _ = writeln!(out, "  Denied:   {denied:<5}  ({denied_pct:.1}%){rl_suffix}");
+        let _ = writeln!(
+            out,
+            "  Approved: {approved:<5}  ({approved_pct:.1}%){auto_suffix}"
+        );
+        let _ = writeln!(
+            out,
+            "  Denied:   {denied:<5}  ({denied_pct:.1}%){rl_suffix}"
+        );
     }
     let _ = writeln!(out);
 
@@ -391,18 +459,36 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     // ── Per-tool approval rate ─────────────────────────────────────────────────
     if tool_rate_vec.len() > 1 || tool_rate_vec.iter().any(|(_, a, t)| *a != *t) {
         let _ = writeln!(out, "Approval rate by tool:");
-        let tool_col = tool_rate_vec.iter().map(|(a, _, _)| a.len()).max().unwrap_or(4).max(6);
+        let tool_col = tool_rate_vec
+            .iter()
+            .map(|(a, _, _)| a.len())
+            .max()
+            .unwrap_or(4)
+            .max(6);
         for (tool, app, tot) in &tool_rate_vec {
-            let rate = if *tot > 0 { *app as f64 * 100.0 / *tot as f64 } else { 0.0 };
+            let rate = if *tot > 0 {
+                *app as f64 * 100.0 / *tot as f64
+            } else {
+                0.0
+            };
             let denied = tot - app;
             if color {
-                let color_code = if rate >= 100.0 { "\x1b[32m" } else if rate >= 50.0 { "\x1b[33m" } else { "\x1b[31m" };
+                let color_code = if rate >= 100.0 {
+                    "\x1b[32m"
+                } else if rate >= 50.0 {
+                    "\x1b[33m"
+                } else {
+                    "\x1b[31m"
+                };
                 let _ = writeln!(
                     out,
                     "  {tool:<tool_col$}  {color_code}{rate:5.1}%\x1b[0m  \x1b[2m({app} approved, {denied} denied)\x1b[0m",
                 );
             } else {
-                let _ = writeln!(out, "  {tool:<tool_col$}  {rate:5.1}%  ({app} approved, {denied} denied)");
+                let _ = writeln!(
+                    out,
+                    "  {tool:<tool_col$}  {rate:5.1}%  ({app} approved, {denied} denied)"
+                );
             }
         }
         let _ = writeln!(out);
@@ -458,7 +544,9 @@ fn writeln_dim(out: &mut impl Write, color: bool, s: &str) {
 // ── Formatting helpers ────────────────────────────────────────────────────────
 
 fn print_entry(out: &mut impl Write, line: &str, color: bool) {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { return };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+        return;
+    };
 
     let ts = val["ts"].as_u64().unwrap_or(0);
     let action = val["action"].as_str().unwrap_or("?");
@@ -521,7 +609,10 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
         };
         let action_out = format!("{action:<16}");
         let wait_out = format!("\x1b[2m{wait_str:>6}\x1b[0m");
-        let _ = writeln!(out, "{ts_out}  {decision_out}  {action_out}  {wait_out}  {detail_display}");
+        let _ = writeln!(
+            out,
+            "{ts_out}  {decision_out}  {action_out}  {wait_out}  {detail_display}"
+        );
     } else {
         let _ = writeln!(
             out,
@@ -529,9 +620,6 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
         );
     }
 }
-
-/// Return true if `line` passes the filter; used only when at least one filter is set.
-/// Already defined above as `passes_filter`.
 
 /// Format a Unix timestamp (seconds since epoch) as "YYYY-MM-DD HH:MM:SS UTC".
 ///
@@ -658,7 +746,12 @@ mod tests {
 
     #[test]
     fn passes_filter_no_filter() {
-        assert!(passes_filter(r#"{"decision":"approved","action":"bash"}"#, None, None, None));
+        assert!(passes_filter(
+            r#"{"decision":"approved","action":"bash"}"#,
+            None,
+            None,
+            None
+        ));
     }
 
     #[test]
@@ -722,7 +815,16 @@ mod tests {
     #[test]
     fn gate_log_missing_file_returns_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false, false);
+        let result = cmd_log(
+            tmp.path().to_path_buf(),
+            None,
+            false,
+            None,
+            None,
+            None,
+            false,
+            false,
+        );
         assert_ne!(result, 0);
     }
 
@@ -740,7 +842,16 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false, false);
+        let result = cmd_log(
+            tmp.path().to_path_buf(),
+            None,
+            false,
+            None,
+            None,
+            None,
+            false,
+            false,
+        );
         assert_eq!(result, 0);
     }
 
@@ -756,7 +867,16 @@ mod tests {
             content.push('\n');
         }
         std::fs::write(&log_path, &content).unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), Some(3), false, None, None, None, false, false);
+        let result = cmd_log(
+            tmp.path().to_path_buf(),
+            Some(3),
+            false,
+            None,
+            None,
+            None,
+            false,
+            false,
+        );
         assert_eq!(result, 0);
     }
 
@@ -772,7 +892,16 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, true, false);
+        let result = cmd_log(
+            tmp.path().to_path_buf(),
+            None,
+            false,
+            None,
+            None,
+            None,
+            true,
+            false,
+        );
         assert_eq!(result, 0);
     }
 
@@ -826,7 +955,10 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         print_entry(&mut buf, line, false);
         let out = String::from_utf8(buf).unwrap();
-        assert!(out.contains("TUIEXIT"), "expected TUIEXIT label, got: {out}");
+        assert!(
+            out.contains("TUIEXIT"),
+            "expected TUIEXIT label, got: {out}"
+        );
         assert!(out.contains("bash"));
         assert!(out.contains("ls /tmp"));
     }
@@ -845,7 +977,10 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         print_entry(&mut buf, line, false);
         let out = String::from_utf8(buf).unwrap();
-        assert!(out.contains("NOALLOW"), "expected NOALLOW label, got: {out}");
+        assert!(
+            out.contains("NOALLOW"),
+            "expected NOALLOW label, got: {out}"
+        );
         assert!(out.contains("write_file"));
     }
 
@@ -854,7 +989,8 @@ mod tests {
     #[test]
     fn passes_filter_decision_auto_alias() {
         let auto_line = r#"{"ts":1,"action":"read_file","details":"/f","decision":"approved","wait_ms":0,"auto":true}"#;
-        let human_line = r#"{"ts":1,"action":"read_file","details":"/f","decision":"approved","wait_ms":0}"#;
+        let human_line =
+            r#"{"ts":1,"action":"read_file","details":"/f","decision":"approved","wait_ms":0}"#;
         assert!(passes_filter(auto_line, Some("auto"), None, None));
         assert!(!passes_filter(human_line, Some("auto"), None, None));
         // auto entries still appear under --decision approved.
@@ -913,8 +1049,10 @@ mod tests {
         std::fs::write(
             &log_path,
             concat!(
-                r#"{"ts":1,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#, "\n",
-                r#"{"ts":2,"action":"bash","details":"pwd","decision":"approved","wait_ms":50}"#, "\n",
+                r#"{"ts":1,"action":"bash","details":"ls","decision":"approved","wait_ms":100}"#,
+                "\n",
+                r#"{"ts":2,"action":"bash","details":"pwd","decision":"approved","wait_ms":50}"#,
+                "\n",
             ),
         )
         .unwrap();
@@ -933,7 +1071,16 @@ mod tests {
                 r#"{"ts":1704067320,"action":"file_delete","details":"/tmp/x","decision":"denied","wait_ms":30000}"#, "\n",
             ),
         ).unwrap();
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, None, None, None, false, true);
+        let result = cmd_log(
+            tmp.path().to_path_buf(),
+            None,
+            false,
+            None,
+            None,
+            None,
+            false,
+            true,
+        );
         assert_eq!(result, 0);
     }
 
@@ -950,7 +1097,16 @@ mod tests {
             ),
         ).unwrap();
         // Count only denied entries
-        let result = cmd_log(tmp.path().to_path_buf(), None, false, Some("denied".to_string()), None, None, false, true);
+        let result = cmd_log(
+            tmp.path().to_path_buf(),
+            None,
+            false,
+            Some("denied".to_string()),
+            None,
+            None,
+            false,
+            true,
+        );
         assert_eq!(result, 0);
     }
 

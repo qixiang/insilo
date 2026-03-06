@@ -142,9 +142,9 @@ impl SecretVault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyper::Request;
-    use http_body_util::Empty;
     use bytes::Bytes;
+    use http_body_util::Empty;
+    use hyper::Request;
 
     fn make_vault(pairs: &[(&str, &str)]) -> SecretVault {
         let secrets: HashMap<String, String> = pairs
@@ -169,7 +169,11 @@ mod tests {
         vault.inject_into_request(&mut req, Zone::Zone1);
         // Header unchanged because vault has no entries.
         assert_eq!(
-            req.headers().get("Authorization").unwrap().to_str().unwrap(),
+            req.headers()
+                .get("Authorization")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "Bearer sk-placeholder-FOO"
         );
     }
@@ -180,7 +184,11 @@ mod tests {
         let mut req = req_with_auth("Bearer sk-placeholder-ANTHROPIC_API_KEY");
         vault.inject_into_request(&mut req, Zone::Zone1);
         assert_eq!(
-            req.headers().get("Authorization").unwrap().to_str().unwrap(),
+            req.headers()
+                .get("Authorization")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "Bearer sk-ant-realvalue"
         );
     }
@@ -210,7 +218,10 @@ mod tests {
         let env = vault.child_env();
         let value = env.get("ANTHROPIC_API_KEY").unwrap();
         assert_eq!(value, "sk-placeholder-ANTHROPIC_API_KEY");
-        assert!(!value.contains("sk-ant-real"), "real value must not appear in child env");
+        assert!(
+            !value.contains("sk-ant-real"),
+            "real value must not appear in child env"
+        );
     }
 
     #[test]
@@ -220,7 +231,11 @@ mod tests {
         vault.inject_into_request(&mut req, Zone::Zone1);
         // No matching placeholder — header passed through unchanged.
         assert_eq!(
-            req.headers().get("Authorization").unwrap().to_str().unwrap(),
+            req.headers()
+                .get("Authorization")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "Bearer some-other-token"
         );
     }
@@ -251,7 +266,10 @@ mod tests {
         // Placeholders in URLs are the agent's normal env values, not the real secret.
         let vault = make_vault(&[("KEY", "real-secret-value")]);
         let leaked = vault.detect_leaks("https://example.com?k=sk-placeholder-KEY");
-        assert!(leaked.is_empty(), "placeholder in URL is not a real secret leak");
+        assert!(
+            leaked.is_empty(),
+            "placeholder in URL is not a real secret leak"
+        );
     }
 
     #[test]

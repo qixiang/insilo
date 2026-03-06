@@ -175,6 +175,7 @@ pub struct GateAutoApproveRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(Default)]
 pub struct GateSection {
     /// When true, `insilo run` writes a `.mcp.json` in the workspace so Claude Code
     /// automatically loads `insilo-gate` as an MCP server.  The gate prompts the
@@ -217,19 +218,6 @@ pub struct GateSection {
     pub allowed_tools: Vec<String>,
 }
 
-impl Default for GateSection {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            timeout_secs: None,
-            auto_approve: Vec::new(),
-            max_calls_per_minute: None,
-            auto_deny: Vec::new(),
-            allowed_tools: Vec::new(),
-        }
-    }
-}
-
 impl Config {
     /// Load config from a file, falling back to built-in defaults.
     pub fn load(path: Option<&PathBuf>) -> anyhow::Result<Self> {
@@ -249,8 +237,8 @@ impl Config {
             }
         };
 
-        let cfg: Config = toml::from_str(&source)
-            .map_err(|e| anyhow::anyhow!("invalid config: {e}"))?;
+        let cfg: Config =
+            toml::from_str(&source).map_err(|e| anyhow::anyhow!("invalid config: {e}"))?;
         Ok(cfg)
     }
 
@@ -282,7 +270,10 @@ mod tests {
         assert!(cfg.network.zone2_enabled);
         assert!(cfg.network.allow_hosts.is_empty());
         assert!(cfg.security.seccomp);
-        assert!(cfg.security.drop_capabilities.contains(&"CAP_NET_RAW".to_string()));
+        assert!(cfg
+            .security
+            .drop_capabilities
+            .contains(&"CAP_NET_RAW".to_string()));
         assert!(!cfg.gate.enabled);
     }
 
@@ -342,24 +333,37 @@ mod tests {
         // Secrets must survive a TOML round-trip.
         let s = cfg.to_toml();
         let cfg2: Config = toml::from_str(&s).unwrap();
-        assert_eq!(cfg2.secrets.get("ANTHROPIC_API_KEY"), cfg.secrets.get("ANTHROPIC_API_KEY"));
+        assert_eq!(
+            cfg2.secrets.get("ANTHROPIC_API_KEY"),
+            cfg.secrets.get("ANTHROPIC_API_KEY")
+        );
     }
 
     #[test]
     fn zone2_allow_domains_round_trips() {
         let toml_str = "[sandbox]\nworkspace = \".\"\n[network]\nzone2_enabled = true\nallow_hosts = []\nzone2_allow_domains = [\"pypi.org\", \"github.com\"]\n";
         let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(cfg.network.zone2_allow_domains, vec!["pypi.org", "github.com"]);
+        assert_eq!(
+            cfg.network.zone2_allow_domains,
+            vec!["pypi.org", "github.com"]
+        );
         let s = cfg.to_toml();
         let cfg2: Config = toml::from_str(&s).unwrap();
-        assert_eq!(cfg2.network.zone2_allow_domains, cfg.network.zone2_allow_domains);
+        assert_eq!(
+            cfg2.network.zone2_allow_domains,
+            cfg.network.zone2_allow_domains
+        );
     }
 
     #[test]
     fn sandbox_read_only_paths_round_trips() {
-        let toml_str = "[sandbox]\nworkspace = \".\"\nread_only_paths = [\"/opt/docs\", \"/home/user/ref\"]\n";
+        let toml_str =
+            "[sandbox]\nworkspace = \".\"\nread_only_paths = [\"/opt/docs\", \"/home/user/ref\"]\n";
         let cfg: Config = toml::from_str(toml_str).unwrap();
-        assert_eq!(cfg.sandbox.read_only_paths, vec![PathBuf::from("/opt/docs"), PathBuf::from("/home/user/ref")]);
+        assert_eq!(
+            cfg.sandbox.read_only_paths,
+            vec![PathBuf::from("/opt/docs"), PathBuf::from("/home/user/ref")]
+        );
         let s = cfg.to_toml();
         let cfg2: Config = toml::from_str(&s).unwrap();
         assert_eq!(cfg2.sandbox.read_only_paths, cfg.sandbox.read_only_paths);
@@ -404,12 +408,18 @@ mod tests {
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.network.zone1_path_rules.len(), 1);
         assert_eq!(cfg.network.zone1_path_rules[0].host, "api.anthropic.com");
-        assert_eq!(cfg.network.zone1_path_rules[0].paths, vec!["/v1/messages", "/v1/models"]);
+        assert_eq!(
+            cfg.network.zone1_path_rules[0].paths,
+            vec!["/v1/messages", "/v1/models"]
+        );
         // Round-trip.
         let s = cfg.to_toml();
         let cfg2: Config = toml::from_str(&s).unwrap();
         assert_eq!(cfg2.network.zone1_path_rules.len(), 1);
-        assert_eq!(cfg2.network.zone1_path_rules[0].paths, cfg.network.zone1_path_rules[0].paths);
+        assert_eq!(
+            cfg2.network.zone1_path_rules[0].paths,
+            cfg.network.zone1_path_rules[0].paths
+        );
     }
 
     #[test]

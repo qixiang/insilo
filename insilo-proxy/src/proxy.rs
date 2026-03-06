@@ -1,21 +1,17 @@
 use std::{
     net::SocketAddr,
     sync::{
-        Arc,
         atomic::{AtomicU64, Ordering},
+        Arc,
     },
     time::Instant,
 };
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Full};
-use hyper::{
-    Method, Request, Response, StatusCode,
-    body::Incoming,
-    service::service_fn,
-};
+use hyper::{body::Incoming, service::service_fn, Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use rustls::{ClientConfig, pki_types::ServerName};
+use rustls::{pki_types::ServerName, ClientConfig};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::Mutex,
@@ -134,7 +130,11 @@ async fn serve_request(
     let host = extract_host(&req).unwrap_or_default();
     let zone = state.classifier.classify_host(&host);
     let method = req.method().to_string();
-    let path = req.uri().path_and_query().map(|pq| pq.to_string()).unwrap_or_else(|| "/".into());
+    let path = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.to_string())
+        .unwrap_or_else(|| "/".into());
 
     info!(method = %req.method(), uri = %req.uri(), ?zone, "proxy request");
 
@@ -144,18 +144,39 @@ async fn serve_request(
         if let Some(log) = &state.access_log {
             log.write_blocked(zone, &method, &host, &path, "zone3_blocked", started);
         }
-        return Ok(error_response(StatusCode::FORBIDDEN, "Blocked: internal/private address"));
+        return Ok(error_response(
+            StatusCode::FORBIDDEN,
+            "Blocked: internal/private address",
+        ));
     }
 
     // Zone 1 — path-level allowlist check for plain HTTP.
     if zone == Zone::Zone1 && !req.method().eq(&Method::CONNECT) {
-        let check_path = req.uri().path_and_query().map(|pq| pq.path()).unwrap_or("/");
+        let check_path = req
+            .uri()
+            .path_and_query()
+            .map(|pq| pq.path())
+            .unwrap_or("/");
         if !state.classifier.is_zone1_path_allowed(&host, check_path) {
-            warn!(host, path = check_path, "Zone1 path not in allowlist, blocking");
+            warn!(
+                host,
+                path = check_path,
+                "Zone1 path not in allowlist, blocking"
+            );
             if let Some(log) = &state.access_log {
-                log.write_blocked(zone, &method, &host, check_path, "path_not_allowed", started);
+                log.write_blocked(
+                    zone,
+                    &method,
+                    &host,
+                    check_path,
+                    "path_not_allowed",
+                    started,
+                );
             }
-            return Ok(error_response(StatusCode::FORBIDDEN, "Zone 1: path not in allowlist"));
+            return Ok(error_response(
+                StatusCode::FORBIDDEN,
+                "Zone 1: path not in allowlist",
+            ));
         }
     }
 
@@ -182,7 +203,10 @@ async fn serve_request(
                     if let Some(log) = &state.access_log {
                         log.write_blocked(zone, &method, &host, &path, "rate_limited", started);
                     }
-                    return Ok(error_response(StatusCode::TOO_MANY_REQUESTS, "Zone 2 limit reached"));
+                    return Ok(error_response(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "Zone 2 limit reached",
+                    ));
                 }
             }
         }
@@ -190,7 +214,15 @@ async fn serve_request(
         // Apply secret injection (Zone 1) / auth-header stripping (Zone 2/3).
         state.vault.inject_into_request(&mut req, zone);
 
-        handle_plain_http(req, zone, state.vault.clone(), state.access_log.clone(), state.zone2_limiter.clone(), started).await
+        handle_plain_http(
+            req,
+            zone,
+            state.vault.clone(),
+            state.access_log.clone(),
+            state.zone2_limiter.clone(),
+            started,
+        )
+        .await
     }
 }
 
@@ -201,7 +233,11 @@ async fn handle_connect(
     state: ProxyState,
 ) -> Result<Response<BoxBody>, ProxyError> {
     // "host:port" from the CONNECT authority (e.g. "api.anthropic.com:443").
-    let host = req.uri().authority().map(|a| a.to_string()).unwrap_or_default();
+    let host = req
+        .uri()
+        .authority()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
     // Bare hostname for SNI and leaf-cert generation.
     let domain = req.uri().host().unwrap_or("").to_string();
     debug!(host, ?zone, "CONNECT tunnel");
@@ -210,7 +246,10 @@ async fn handle_connect(
         Ok(s) => s,
         Err(e) => {
             warn!(host, "CONNECT: upstream connect failed: {e}");
-            return Ok(error_response(StatusCode::BAD_GATEWAY, "Could not connect to upstream"));
+            return Ok(error_response(
+                StatusCode::BAD_GATEWAY,
+                "Could not connect to upstream",
+            ));
         }
     };
 
@@ -315,10 +354,9 @@ async fn run_mitm(
         });
         MitmSender::H2(sender)
     } else {
-        let (sender, conn) =
-            hyper::client::conn::http1::handshake(TokioIo::new(upstream_tls))
-                .await
-                .map_err(|e| ProxyError::Hyper(e.to_string()))?;
+        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(upstream_tls))
+            .await
+            .map_err(|e| ProxyError::Hyper(e.to_string()))?;
         tokio::spawn(async move {
             if let Err(e) = conn.await {
                 debug!("mitm h1 upstream connection closed: {e}");
@@ -341,17 +379,21 @@ async fn run_mitm(
         async move {
             let started = Instant::now();
             // Zone 2: only GET and HEAD allowed inside the tunnel.
-            if zone == Zone::Zone2
-                && req.method() != Method::GET
-                && req.method() != Method::HEAD
-            {
+            if zone == Zone::Zone2 && req.method() != Method::GET && req.method() != Method::HEAD {
                 warn!(
                     host = domain,
                     method = %req.method(),
                     "MITM Zone2 non-GET/HEAD blocked"
                 );
                 if let Some(log) = &access_log {
-                    log.write_blocked(zone, req.method().as_str(), &domain, "/", "method_not_allowed", started);
+                    log.write_blocked(
+                        zone,
+                        req.method().as_str(),
+                        &domain,
+                        "/",
+                        "method_not_allowed",
+                        started,
+                    );
                 }
                 return Ok::<Response<BoxBody>, ProxyError>(error_response(
                     StatusCode::METHOD_NOT_ALLOWED,
@@ -365,7 +407,14 @@ async fn run_mitm(
                     if let Err(reason) = limiter.check_and_record_request() {
                         warn!(host = domain, reason, "MITM Zone2 rate limited");
                         if let Some(log) = &access_log {
-                            log.write_blocked(zone, req.method().as_str(), &domain, "/", "rate_limited", started);
+                            log.write_blocked(
+                                zone,
+                                req.method().as_str(),
+                                &domain,
+                                "/",
+                                "rate_limited",
+                                started,
+                            );
                         }
                         return Ok::<Response<BoxBody>, ProxyError>(error_response(
                             StatusCode::TOO_MANY_REQUESTS,
@@ -377,12 +426,26 @@ async fn run_mitm(
 
             // Zone 1: path-level allowlist check inside MITM tunnel.
             if zone == Zone::Zone1 {
-                let check_path =
-                    req.uri().path_and_query().map(|pq| pq.path()).unwrap_or("/");
+                let check_path = req
+                    .uri()
+                    .path_and_query()
+                    .map(|pq| pq.path())
+                    .unwrap_or("/");
                 if !classifier.is_zone1_path_allowed(&domain, check_path) {
-                    warn!(host = domain, path = check_path, "MITM Zone1 path not in allowlist, blocking");
+                    warn!(
+                        host = domain,
+                        path = check_path,
+                        "MITM Zone1 path not in allowlist, blocking"
+                    );
                     if let Some(log) = &access_log {
-                        log.write_blocked(zone, req.method().as_str(), &domain, check_path, "path_not_allowed", started);
+                        log.write_blocked(
+                            zone,
+                            req.method().as_str(),
+                            &domain,
+                            check_path,
+                            "path_not_allowed",
+                            started,
+                        );
                     }
                     return Ok::<Response<BoxBody>, ProxyError>(error_response(
                         StatusCode::FORBIDDEN,
@@ -422,7 +485,12 @@ async fn run_mitm(
                 .map_err(|e| ProxyError::Hyper(e.to_string()))?
                 .to_bytes();
             // Owned string so the borrow of parts.uri is released before we assign to it.
-            let path = parts.uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/").to_string();
+            let path = parts
+                .uri
+                .path_and_query()
+                .map(|pq| pq.as_str())
+                .unwrap_or("/")
+                .to_string();
             let method_str = parts.method.to_string();
             parts.uri = if upstream_is_h2 {
                 // H2 client needs absolute-form URI so hyper derives :scheme/:authority.
@@ -444,7 +512,11 @@ async fn run_mitm(
                     leaked.dedup();
                 }
                 if !leaked.is_empty() {
-                    warn!(host = domain, ?leaked, "Zone1: real secret value in MITM request — possible exfiltration");
+                    warn!(
+                        host = domain,
+                        ?leaked,
+                        "Zone1: real secret value in MITM request — possible exfiltration"
+                    );
                 }
             }
 
@@ -493,7 +565,15 @@ async fn run_mitm(
             }
 
             if let Some(log) = &access_log {
-                log.write_request(zone, &method_str, &domain, &path, parts.status.as_u16(), resp_bytes.len(), started);
+                log.write_request(
+                    zone,
+                    &method_str,
+                    &domain,
+                    &path,
+                    parts.status.as_u16(),
+                    resp_bytes.len(),
+                    started,
+                );
             }
 
             Ok(Response::from_parts(
@@ -591,7 +671,11 @@ async fn handle_plain_http(
             leaked.dedup();
         }
         if !leaked.is_empty() {
-            warn!(host, ?leaked, "Zone1: real secret value in outbound request — possible exfiltration");
+            warn!(
+                host,
+                ?leaked,
+                "Zone1: real secret value in outbound request — possible exfiltration"
+            );
         }
     }
 
@@ -612,7 +696,10 @@ async fn handle_plain_http(
             .map_err(|e| ProxyError::Hyper(e.to_string()))?
             .to_bytes();
         if collected.len() > ZONE2_MAX_BYTES {
-            warn!("Zone2 response too large ({} bytes), truncating", collected.len());
+            warn!(
+                "Zone2 response too large ({} bytes), truncating",
+                collected.len()
+            );
             collected.slice(..ZONE2_MAX_BYTES)
         } else {
             collected
@@ -636,7 +723,15 @@ async fn handle_plain_http(
     }
 
     if let Some(log) = &access_log {
-        log.write_request(zone, &method_str, host, path, resp_parts.status.as_u16(), body_bytes.len(), started);
+        log.write_request(
+            zone,
+            &method_str,
+            host,
+            path,
+            resp_parts.status.as_u16(),
+            body_bytes.len(),
+            started,
+        );
     }
 
     Ok(Response::from_parts(
@@ -732,9 +827,18 @@ pub fn serve_on_listener(
     zone2_limiter: Option<Arc<Zone2Limiter>>,
 ) {
     let client_cfg = client_config().expect("TLS client config failed");
-    let addr = listener.local_addr().unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
     info!("proxy serving on {addr}");
-    let state = ProxyState { classifier: Arc::new(classifier), vault, ca, client_cfg, access_log, zone2_limiter };
+    let state = ProxyState {
+        classifier: Arc::new(classifier),
+        vault,
+        ca,
+        client_cfg,
+        access_log,
+        zone2_limiter,
+    };
     accept_loop(listener, state);
 }
 
@@ -839,7 +943,14 @@ mod tests {
         let listener = TcpListener::from_std(std_listener).unwrap();
 
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(listener, classifier(&[]), Arc::new(SecretVault::default()), ca, None, None);
+        serve_on_listener(
+            listener,
+            classifier(&[]),
+            Arc::new(SecretVault::default()),
+            ca,
+            None,
+            None,
+        );
 
         let mut conn = TcpStream::connect(addr).await.unwrap();
         conn.write_all(
@@ -874,7 +985,14 @@ mod tests {
         std_l.set_nonblocking(true).unwrap();
         let proxy_addr = std_l.local_addr().unwrap();
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca, None, None);
+        serve_on_listener(
+            TcpListener::from_std(std_l).unwrap(),
+            cls,
+            vault,
+            ca,
+            None,
+            None,
+        );
 
         // Host: zone1.example.com → Zone 1; URI authority points at our echo server.
         let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
@@ -918,7 +1036,14 @@ mod tests {
         std_l.set_nonblocking(true).unwrap();
         let proxy_addr = std_l.local_addr().unwrap();
         let ca = Arc::new(CaConfig::generate().unwrap());
-        serve_on_listener(TcpListener::from_std(std_l).unwrap(), cls, vault, ca, None, None);
+        serve_on_listener(
+            TcpListener::from_std(std_l).unwrap(),
+            cls,
+            vault,
+            ca,
+            None,
+            None,
+        );
 
         let mut conn = TcpStream::connect(proxy_addr).await.unwrap();
         let req = format!(
@@ -1018,7 +1143,7 @@ mod tests {
         let limiter = Arc::new(Zone2Limiter::new(Some(1), None));
         serve_on_listener(
             TcpListener::from_std(std_l).unwrap(),
-            classifier(&[]),           // no allow_hosts → Zone 2
+            classifier(&[]), // no allow_hosts → Zone 2
             Arc::new(SecretVault::default()),
             ca,
             None,
@@ -1033,7 +1158,10 @@ mod tests {
         conn.write_all(req.as_bytes()).await.unwrap();
         let mut buf = Vec::new();
         conn.read_to_end(&mut buf).await.unwrap();
-        assert!(String::from_utf8_lossy(&buf).contains("200"), "first request should succeed");
+        assert!(
+            String::from_utf8_lossy(&buf).contains("200"),
+            "first request should succeed"
+        );
 
         // Second request — should be rate-limited (429).
         let mut conn2 = TcpStream::connect(proxy_addr).await.unwrap();
@@ -1048,8 +1176,8 @@ mod tests {
 
     #[tokio::test]
     async fn zone1_path_allowlist_blocks_disallowed_path() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use crate::zone::Zone1PathRule;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         // Build classifier: api.example.com is Zone 1, restricted to /allowed only.
         let path_rules = vec![Zone1PathRule {
