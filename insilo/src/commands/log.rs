@@ -345,18 +345,48 @@ fn print_merged_entry(out: &mut impl Write, entry: &MergedEntry, color: bool) {
             let path = val["path"].as_str().unwrap_or("");
             let zone = val["zone"].as_u64().unwrap_or(0);
             let blocked = val["blocked"].as_bool() == Some(true);
+            let zone_str = if color {
+                match zone {
+                    1 => "\x1b[32mZ1\x1b[0m",
+                    2 => "\x1b[36mZ2\x1b[0m",
+                    _ => "\x1b[31mZ3\x1b[0m",
+                }
+            } else {
+                match zone { 1 => "Z1", 2 => "Z2", _ => "Z3" }
+            };
             if blocked {
                 let reason = val["reason"].as_str().unwrap_or("blocked");
+                let reason_str = if color {
+                    format!("\x1b[31m{reason}\x1b[0m")
+                } else {
+                    reason.to_string()
+                };
                 let _ = writeln!(
                     out,
-                    "{dim}{ts_str}{rst} {src_label} Z{zone} {method} {host}{path}  {dim}→ {reason}{rst}"
+                    "{dim}{ts_str}{rst} {src_label} {zone_str} {method} {host}{path}  → {reason_str}"
                 );
             } else {
                 let status = val["status"].as_u64().unwrap_or(0);
                 let dur = val["duration_ms"].as_u64().unwrap_or(0);
+                let status_str = if color {
+                    match status {
+                        200..=299 => format!("\x1b[32m{status}\x1b[0m"),
+                        300..=399 => format!("\x1b[36m{status}\x1b[0m"),
+                        400..=499 => format!("\x1b[33m{status}\x1b[0m"),
+                        500..=599 => format!("\x1b[31m{status}\x1b[0m"),
+                        _ => status.to_string(),
+                    }
+                } else {
+                    status.to_string()
+                };
+                let dur_str = if dur >= 1000 {
+                    format!("{:.1}s", dur as f64 / 1000.0)
+                } else {
+                    format!("{dur}ms")
+                };
                 let _ = writeln!(
                     out,
-                    "{dim}{ts_str}{rst} {src_label} Z{zone} {method} {host}{path}  {dim}→ {status} ({dur}ms){rst}"
+                    "{dim}{ts_str}{rst} {src_label} {zone_str} {method} {host}{path}  → {status_str} {dim}({dur_str}){rst}"
                 );
             }
         }
@@ -369,14 +399,30 @@ fn print_merged_entry(out: &mut impl Write, entry: &MergedEntry, color: bool) {
             } else {
                 details.to_string()
             };
+            // Determine the decision label (same logic as gate log).
+            let is_auto = val["auto"].as_bool() == Some(true);
+            let is_auto_deny = val["auto_deny"].as_bool() == Some(true);
+            let is_rate_limited = val["rate_limited"].as_bool() == Some(true);
+            let is_tui_exited = val["tui_exited"].as_bool() == Some(true);
+            let is_not_allowed = val["not_allowed"].as_bool() == Some(true);
+            let label = if is_auto { "auto" }
+                else if is_auto_deny { "auto-deny" }
+                else if is_rate_limited { "rate-lim" }
+                else if is_tui_exited { "tui-exit" }
+                else if is_not_allowed { "no-allow" }
+                else { decision };
             let decision_display = if color {
-                match decision {
-                    "approved" => "\x1b[32mapproved\x1b[0m",
-                    "denied" => "\x1b[31mdenied\x1b[0m",
-                    _ => decision,
+                if decision == "approved" || is_auto {
+                    format!("\x1b[32m{label}\x1b[0m")
+                } else if is_auto_deny {
+                    format!("\x1b[33m{label}\x1b[0m")
+                } else if is_not_allowed {
+                    format!("\x1b[1;31m{label}\x1b[0m")
+                } else {
+                    format!("\x1b[31m{label}\x1b[0m")
                 }
             } else {
-                decision
+                label.to_string()
             };
             let _ = writeln!(
                 out,
