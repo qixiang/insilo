@@ -896,6 +896,19 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
     } else {
         let _ = writeln!(err, "  gate       {off}");
     }
+
+    // Secrets and inherited env.
+    let n_secrets = cfg.secrets.len();
+    if n_secrets > 0 {
+        let keys: Vec<&str> = cfg.secrets.keys().map(String::as_str).take(3).collect();
+        let keys_str = keys.join(", ");
+        let suffix = if n_secrets > 3 { format!(" +{} more", n_secrets - 3) } else { String::new() };
+        let _ = writeln!(err, "  secrets    {dim}{keys_str}{suffix}  ({n_secrets} key{}){rst}", if n_secrets == 1 { "" } else { "s" });
+    }
+    if !cfg.sandbox.inherit_env.is_empty() {
+        let vars = cfg.sandbox.inherit_env.join(", ");
+        let _ = writeln!(err, "  {dim}inherit   {vars}{rst}");
+    }
 }
 
 // ── Default: Command::spawn() + pre_exec (Landlock + seccomp, no namespace) ─
