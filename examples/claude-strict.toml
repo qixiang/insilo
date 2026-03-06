@@ -1,0 +1,68 @@
+# insilo config: Claude Code with strict security
+#
+# Usage:
+#   export ANTHROPIC_API_KEY=sk-ant-...
+#   insilo run --config examples/claude-strict.toml -- claude
+
+[sandbox]
+workspace = "."
+name = "claude-strict"
+timeout = "2h"
+inherit_env = ["LANG", "TERM"]
+
+[network]
+zone2_enabled = true
+allow_hosts = [
+    "api.anthropic.com",
+    "statsig.anthropic.com",
+    "sentry.io",
+]
+# Restrict Zone 2 to documentation and package registries only.
+zone2_allow_domains = [
+    "docs.python.org",
+    "pypi.org",
+    "npmjs.com",
+    "docs.rs",
+    "crates.io",
+]
+zone2_max_requests = 200
+zone2_max_bytes = 52428800  # 50 MB
+
+# Restrict Anthropic API to specific paths.
+[[network.zone1_path_rules]]
+host = "api.anthropic.com"
+paths = ["/v1/messages", "/v1/models"]
+
+[secrets]
+ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
+
+[gate]
+enabled = true
+timeout_secs = 30
+max_calls_per_minute = 60
+
+# Auto-approve safe read operations.
+[[gate.auto_approve]]
+action = "Read"
+[[gate.auto_approve]]
+action = "Grep"
+[[gate.auto_approve]]
+action = "Glob"
+
+# Auto-deny destructive operations.
+[[gate.auto_deny]]
+action = "Bash"
+pattern = "rm -rf"
+[[gate.auto_deny]]
+action = "Bash"
+pattern = "curl *|*sh"
+
+[security]
+seccomp = true
+network_namespace = false
+drop_capabilities = [
+    "CAP_NET_RAW",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_ADMIN",
+    "CAP_MKNOD",
+]

@@ -1,0 +1,46 @@
+# insilo config: multi-provider agent (Anthropic + OpenAI + search)
+#
+# For agents that use multiple LLM APIs and web search services.
+#
+# Usage:
+#   export ANTHROPIC_API_KEY=sk-ant-...
+#   export OPENAI_API_KEY=sk-...
+#   export TAVILY_API_KEY=tvly-...
+#   insilo run --config examples/multi-provider.toml -- your-agent
+
+[sandbox]
+workspace = "."
+timeout = "4h"
+inherit_env = ["LANG", "TERM", "TZ"]
+
+[network]
+zone2_enabled = true
+allow_hosts = [
+    # LLM APIs
+    "api.anthropic.com",
+    "api.openai.com",
+    # Search APIs
+    "api.tavily.com",
+    "api.search.brave.com",
+    # Package registries
+    "registry.npmjs.org",
+    "pypi.org",
+]
+
+[secrets]
+ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
+OPENAI_API_KEY = "$OPENAI_API_KEY"
+TAVILY_API_KEY = "$TAVILY_API_KEY"
+
+[gate]
+enabled = false
+
+[security]
+seccomp = true
+network_namespace = false
+drop_capabilities = [
+    "CAP_NET_RAW",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_ADMIN",
+    "CAP_MKNOD",
+]

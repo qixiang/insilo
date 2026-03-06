@@ -1,0 +1,13 @@
+# insilo config: minimal — sandbox with no API access
+#
+# Useful for running agents that only need local filesystem access
+# (e.g. code formatting, linting, local tests).
+#
+# Usage:
+#   insilo run --config examples/minimal.toml -- bash
+
+[sandbox]
+workspace = "."
+
+[network]
+zone2_enabled = false
