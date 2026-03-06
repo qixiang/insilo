@@ -89,6 +89,18 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         });
     }
 
+    // Warn about dangerously broad workspace paths.
+    let ws_str = cfg.sandbox.workspace.to_str().unwrap_or("");
+    if ws_str == "/" || ws_str == "/home" || ws_str == "~" {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!(
+                "sandbox.workspace {:?} is very broad — the agent gets full read-write access to this directory tree",
+                cfg.sandbox.workspace
+            ),
+        });
+    }
+
     // ── sandbox.read_only_paths / rw_paths ─────────────────────────────────────
 
     for (i, p) in cfg.sandbox.read_only_paths.iter().enumerate() {
@@ -320,6 +332,13 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     }
 
     // ── security ──────────────────────────────────────────────────────────────
+
+    if !cfg.security.seccomp && !cfg.security.network_namespace {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: "security.seccomp and security.network_namespace are both disabled — no kernel-level isolation is active".into(),
+        });
+    }
 
     let mut seen_caps: Vec<&str> = Vec::new();
     for cap in &cfg.security.drop_capabilities {
@@ -781,5 +800,36 @@ mod tests {
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("INSILO_TEST_SET_VAR")));
         std::env::remove_var("INSILO_TEST_SET_VAR");
+    }
+
+    #[test]
+    fn broad_workspace_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.workspace = std::path::PathBuf::from("/");
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("very broad")));
+    }
+
+    #[test]
+    fn normal_workspace_no_broad_warning() {
+        let cfg = base_cfg();
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("very broad")));
+    }
+
+    #[test]
+    fn both_security_disabled_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.security.seccomp = false;
+        cfg.security.network_namespace = false;
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning && i.message.contains("no kernel-level isolation")));
+    }
+
+    #[test]
+    fn seccomp_enabled_no_security_warning() {
+        let cfg = base_cfg(); // seccomp=true by default
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("no kernel-level isolation")));
     }
 }
