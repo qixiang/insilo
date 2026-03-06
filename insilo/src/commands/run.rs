@@ -524,7 +524,8 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let landlock_enabled = !args.no_landlock;
 
     if !args.quiet {
-        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration, landlock_enabled, args.name.as_deref());
+        let session_name = args.name.as_deref().or(cfg.sandbox.name.as_deref());
+        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration, landlock_enabled, session_name);
     }
 
     // ── Build child Command ─────────────────────────────────────────────────
@@ -1271,7 +1272,7 @@ mod tests {
     fn make_cfg(zone2: bool, allow_hosts: Vec<&str>, namespace: bool, seccomp: bool, gate: bool) -> Config {
         use crate::config::{GateSection, NetworkSection, SandboxSection, SecuritySection};
         Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("."), timeout: None, read_only_paths: vec![], rw_paths: vec![] },
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("."), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![] },
             network: NetworkSection {
                 zone2_enabled: zone2,
                 allow_hosts: allow_hosts.into_iter().map(String::from).collect(),
@@ -1309,7 +1310,7 @@ mod tests {
     fn startup_banner_gate_with_all_options() {
         use crate::config::{GateAutoApproveRule, GateSection, NetworkSection, SandboxSection, SecuritySection};
         let cfg = Config {
-            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), timeout: None, read_only_paths: vec![], rw_paths: vec![] },
+            sandbox: SandboxSection { workspace: std::path::PathBuf::from("/tmp"), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![] },
             network: NetworkSection { zone2_enabled: false, allow_hosts: vec!["api.anthropic.com".into()], blocked_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: Default::default(),
             security: SecuritySection { seccomp: true, network_namespace: true, drop_capabilities: vec![] },
@@ -1323,6 +1324,14 @@ mod tests {
             },
         };
         print_startup_banner(&cfg, 9999, 4444, None, true, None);
+    }
+
+    #[test]
+    fn startup_banner_with_config_name() {
+        let mut cfg = make_cfg(true, vec![], false, false, false);
+        cfg.sandbox.name = Some("test-session".into());
+        // Config name used when no CLI name provided
+        print_startup_banner(&cfg, 1234, 5678, None, true, cfg.sandbox.name.as_deref());
     }
 
     // ── validate_or_create_workspace ─────────────────────────────────────────

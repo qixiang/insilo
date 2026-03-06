@@ -1,5 +1,8 @@
 [sandbox]
 workspace = "."
+# Optional session name shown in startup banner and logs.
+# CLI --name overrides this value.
+# name = "my-project"
 # Auto-terminate the sandbox after this duration (e.g. "30m", "2h", "90s").
 # The CLI --timeout flag overrides this.  Default: no timeout.
 # timeout = "2h"

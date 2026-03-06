@@ -24,6 +24,10 @@ pub struct Config {
 pub struct SandboxSection {
     /// Directory the agent gets read-write access to.
     pub workspace: PathBuf,
+    /// Optional session name shown in banner and logs.
+    /// CLI `--name` overrides this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Auto-terminate the sandbox after this duration (e.g. "30m", "2h", "90s").
     /// `None` (the default) means no timeout.  The CLI `--timeout` flag
     /// overrides this value.
@@ -43,6 +47,7 @@ impl Default for SandboxSection {
     fn default() -> Self {
         Self {
             workspace: PathBuf::from("."),
+            name: None,
             timeout: None,
             read_only_paths: Vec::new(),
             rw_paths: Vec::new(),
@@ -406,6 +411,22 @@ mod tests {
     fn zone1_path_rules_defaults_to_empty() {
         let cfg = Config::default_config();
         assert!(cfg.network.zone1_path_rules.is_empty());
+    }
+
+    #[test]
+    fn sandbox_name_round_trips() {
+        let toml_str = "[sandbox]\nworkspace = \".\"\nname = \"my-project\"\n";
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.sandbox.name.as_deref(), Some("my-project"));
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.sandbox.name, cfg.sandbox.name);
+    }
+
+    #[test]
+    fn sandbox_name_defaults_to_none() {
+        let cfg = Config::default_config();
+        assert!(cfg.sandbox.name.is_none());
     }
 
     #[test]

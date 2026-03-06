@@ -353,7 +353,7 @@ mod tests {
 
     fn base_cfg() -> Config {
         Config {
-            sandbox: SandboxSection { workspace: std::env::temp_dir(), timeout: None, read_only_paths: vec![], rw_paths: vec![] },
+            sandbox: SandboxSection { workspace: std::env::temp_dir(), name: None, timeout: None, read_only_paths: vec![], rw_paths: vec![] },
             network: NetworkSection { zone2_enabled: true, allow_hosts: vec![], blocked_hosts: vec![], zone1_path_rules: vec![], zone2_allow_domains: vec![], zone2_max_requests: None, zone2_max_bytes: None },
             secrets: HashMap::new(),
             security: SecuritySection {
