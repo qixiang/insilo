@@ -246,6 +246,30 @@ fn validate_or_create_workspace(ws: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Parse a `--zone1-path-rule` value like `api.anthropic.com:/v1/messages,/v1/models`.
+fn parse_zone1_path_rule(raw: &str) -> anyhow::Result<(String, Vec<String>)> {
+    let Some((host, paths_str)) = raw.split_once(':') else {
+        anyhow::bail!(
+            "invalid --zone1-path-rule format: {raw:?} — expected HOST:/path1,/path2"
+        );
+    };
+    let host = host.trim().to_string();
+    if host.is_empty() {
+        anyhow::bail!("--zone1-path-rule: host portion is empty");
+    }
+    let paths: Vec<String> = paths_str
+        .split(',')
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if paths.is_empty() {
+        anyhow::bail!(
+            "--zone1-path-rule {host}: no paths provided after colon"
+        );
+    }
+    Ok((host, paths))
+}
+
 fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let mut cfg = Config::load(args.config.as_ref())?;
 
@@ -256,6 +280,19 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     for host in &args.allow {
         if !cfg.network.allow_hosts.contains(host) {
             cfg.network.allow_hosts.push(host.clone());
+        }
+    }
+    for raw in &args.zone1_path_rule {
+        let (host, paths) = parse_zone1_path_rule(raw)?;
+        // Merge: if a rule for this host already exists, extend its paths.
+        if let Some(existing) = cfg.network.zone1_path_rules.iter_mut().find(|r| r.host == host) {
+            for p in &paths {
+                if !existing.paths.contains(p) {
+                    existing.paths.push(p.clone());
+                }
+            }
+        } else {
+            cfg.network.zone1_path_rules.push(crate::config::Zone1PathRule { host, paths });
         }
     }
     for domain in &args.zone2_allow {
@@ -1353,6 +1390,44 @@ mod tests {
         assert!(parse_env_content(content).is_err());
     }
 
+    // ── --zone1-path-rule parsing ────────────────────────────────────────
+
+    #[test]
+    fn parse_zone1_path_rule_valid() {
+        let (host, paths) = parse_zone1_path_rule("api.anthropic.com:/v1/messages,/v1/models").unwrap();
+        assert_eq!(host, "api.anthropic.com");
+        assert_eq!(paths, vec!["/v1/messages", "/v1/models"]);
+    }
+
+    #[test]
+    fn parse_zone1_path_rule_single_path() {
+        let (host, paths) = parse_zone1_path_rule("api.openai.com:/v1/chat/completions").unwrap();
+        assert_eq!(host, "api.openai.com");
+        assert_eq!(paths, vec!["/v1/chat/completions"]);
+    }
+
+    #[test]
+    fn parse_zone1_path_rule_no_colon_is_error() {
+        assert!(parse_zone1_path_rule("api.anthropic.com").is_err());
+    }
+
+    #[test]
+    fn parse_zone1_path_rule_empty_host_is_error() {
+        assert!(parse_zone1_path_rule(":/v1/messages").is_err());
+    }
+
+    #[test]
+    fn parse_zone1_path_rule_empty_paths_is_error() {
+        assert!(parse_zone1_path_rule("api.anthropic.com:").is_err());
+    }
+
+    #[test]
+    fn parse_zone1_path_rule_trims_whitespace() {
+        let (host, paths) = parse_zone1_path_rule("  api.a.com : /v1 , /v2 ").unwrap();
+        assert_eq!(host, "api.a.com");
+        assert_eq!(paths, vec!["/v1", "/v2"]);
+    }
+
     // ── --timeout parsing ──────────────────────────────────────────────────
 
     #[test]
@@ -1400,6 +1475,7 @@ mod tests {
             config: Some(cfg_path),
             workspace: None,
             allow: vec![],
+            zone1_path_rule: vec![],
             zone2_allow: vec![],
             zone2_max_requests: None,
             zone2_max_bytes: None,
@@ -1431,6 +1507,7 @@ mod tests {
             config: Some(cfg_path),
             workspace: None,
             allow: vec![],
+            zone1_path_rule: vec![],
             zone2_allow: vec![],
             zone2_max_requests: None,
             zone2_max_bytes: None,
@@ -1462,6 +1539,7 @@ mod tests {
             config: Some(cfg_path),
             workspace: None,
             allow: vec![],
+            zone1_path_rule: vec![],
             zone2_allow: vec![],
             zone2_max_requests: None,
             zone2_max_bytes: None,
@@ -1495,6 +1573,7 @@ mod tests {
             config: Some(cfg_path),
             workspace: None,
             allow: vec![],
+            zone1_path_rule: vec![],
             zone2_allow: vec![],
             zone2_max_requests: None,
             zone2_max_bytes: None,
@@ -1532,6 +1611,7 @@ mod tests {
             config: Some(cfg_path),
             workspace: None,
             allow: vec![],
+            zone1_path_rule: vec![],
             zone2_allow: vec!["docs.python.org".into()],
             zone2_max_requests: None,
             zone2_max_bytes: None,
@@ -1564,6 +1644,7 @@ mod tests {
             config: Some(cfg_path),
             workspace: None,
             allow: vec!["api.anthropic.com".into()],
+            zone1_path_rule: vec![],
             zone2_allow: vec![],
             zone2_max_requests: None,
             zone2_max_bytes: None,

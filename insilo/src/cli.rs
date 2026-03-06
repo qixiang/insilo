@@ -117,6 +117,12 @@ pub struct RunArgs {
     #[arg(long, value_name = "HOST", action = clap::ArgAction::Append)]
     pub allow: Vec<String>,
 
+    /// Restrict a Zone 1 host to specific path prefixes.
+    /// Format: HOST:/path1,/path2  (e.g. api.anthropic.com:/v1/messages,/v1/models).
+    /// May be repeated.  Merges with zone1_path_rules from the config file.
+    #[arg(long, value_name = "HOST:PATHS", action = clap::ArgAction::Append)]
+    pub zone1_path_rule: Vec<String>,
+
     /// Block a host explicitly (always Zone 3, overrides allow_hosts).
     /// May be repeated.  Appends to network.blocked_hosts from the config file.
     #[arg(long, value_name = "HOST", action = clap::ArgAction::Append)]
@@ -1087,6 +1093,24 @@ mod tests {
                     std::path::PathBuf::from("/usr/share/docs"),
                     std::path::PathBuf::from("/opt/reference"),
                 ]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_zone1_path_rule() {
+        let cli = Cli::parse_from([
+            "insilo", "run",
+            "--zone1-path-rule", "api.anthropic.com:/v1/messages,/v1/models",
+            "--zone1-path-rule", "api.openai.com:/v1/chat/completions",
+            "--", "claude",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.zone1_path_rule.len(), 2);
+                assert_eq!(args.zone1_path_rule[0], "api.anthropic.com:/v1/messages,/v1/models");
+                assert_eq!(args.zone1_path_rule[1], "api.openai.com:/v1/chat/completions");
             }
             _ => panic!("expected Run"),
         }
