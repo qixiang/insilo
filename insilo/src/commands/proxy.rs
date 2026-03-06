@@ -124,6 +124,19 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
     host_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     host_vec.truncate(10);
 
+    // Top blocked hosts by request count.
+    let mut blocked_host_counts: HashMap<String, usize> = HashMap::new();
+    for e in &entries {
+        if e["blocked"].as_bool() == Some(true) {
+            if let Some(h) = e["host"].as_str() {
+                *blocked_host_counts.entry(h.to_string()).or_default() += 1;
+            }
+        }
+    }
+    let mut blocked_host_vec: Vec<(String, usize)> = blocked_host_counts.into_iter().collect();
+    blocked_host_vec.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    blocked_host_vec.truncate(10);
+
     // ── JSON output ──────────────────────────────────────────────────────────
     if json {
         let hosts: serde_json::Value = host_vec
@@ -138,6 +151,10 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             .iter()
             .map(|(r, c)| serde_json::json!({"reason": r, "count": c}))
             .collect();
+        let blocked_hosts_json: serde_json::Value = blocked_host_vec
+            .iter()
+            .map(|(h, c)| serde_json::json!({"host": h, "count": c}))
+            .collect();
         let mut obj = serde_json::json!({
             "total": total,
             "zone1": zone1,
@@ -149,6 +166,7 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             "status": {"2xx": s2xx, "3xx": s3xx, "4xx": s4xx, "5xx": s5xx, "other": sother},
             "methods": methods,
             "top_hosts": hosts,
+            "top_blocked_hosts": blocked_hosts_json,
             "first_ts": first_ts,
             "last_ts": last_ts,
         });
@@ -244,6 +262,16 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             } else {
                 let _ = writeln!(out, "  {host_display:<col$}  {count:>4}  {bar}  {pct_val:4.1}%");
             }
+        }
+        let _ = writeln!(out);
+    }
+
+    // Top blocked hosts.
+    if !blocked_host_vec.is_empty() {
+        let _ = writeln!(out, "Top blocked hosts:");
+        for (host, count) in &blocked_host_vec {
+            let bpct = if blocked > 0 { *count as f64 * 100.0 / blocked as f64 } else { 0.0 };
+            let _ = writeln!(out, "  {r}{host}{rst}  {count:>4}  {dim}({bpct:.1}% of blocked){rst}");
         }
         let _ = writeln!(out);
     }
