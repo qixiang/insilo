@@ -709,6 +709,13 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
 
     // Zone 3 is always blocked — mention it so users know it's not an omission.
     let _ = writeln!(err, "  {cyn}zone 3{rst}     {red}blocked{rst}  {dim}(internal IPs, localhost){rst}");
+    if !cfg.network.blocked_hosts.is_empty() {
+        let n = cfg.network.blocked_hosts.len();
+        let visible: Vec<&str> = cfg.network.blocked_hosts.iter().map(String::as_str).take(5).collect();
+        let hosts_str = visible.join(", ");
+        let suffix = if n > 5 { format!(" +{} more", n - 5) } else { String::new() };
+        let _ = writeln!(err, "  {red}deny{rst}       {hosts_str}{suffix}");
+    }
 
     // Security features.
     let ns_str = if cfg.security.network_namespace { on.as_str() } else { off.as_str() };
