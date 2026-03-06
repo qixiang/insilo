@@ -66,6 +66,10 @@ pub struct LogArgs {
     #[arg(long, value_name = "proxy|gate")]
     pub source: Option<String>,
 
+    /// Show only blocked/denied entries (proxy blocked + gate denied)
+    #[arg(long)]
+    pub blocked: bool,
+
     /// Follow new entries as they are appended (like tail -f)
     #[arg(short, long)]
     pub follow: bool,
@@ -369,9 +373,21 @@ mod tests {
                 assert!(args.last.is_none());
                 assert!(args.since.is_none());
                 assert!(args.source.is_none());
+                assert!(!args.blocked);
                 assert!(!args.follow);
                 assert!(!args.json);
                 assert!(!args.count);
+            }
+            _ => panic!("expected Log"),
+        }
+    }
+
+    #[test]
+    fn parse_log_blocked_flag() {
+        let cli = Cli::parse_from(["insilo", "log", "--blocked"]);
+        match cli.command {
+            Command::Log(args) => {
+                assert!(args.blocked);
             }
             _ => panic!("expected Log"),
         }
