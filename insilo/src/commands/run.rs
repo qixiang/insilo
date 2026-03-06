@@ -662,9 +662,10 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             ca_file,
             zone2_limiter,
             timeout_duration,
+            args.pid_file.as_deref(),
         )
     } else {
-        run_default(cmd, workspace, seccomp_enabled, landlock_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, extra_rw_resolved, ca_file, zone2_limiter, timeout_duration)
+        run_default(cmd, workspace, seccomp_enabled, landlock_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, extra_rw_resolved, ca_file, zone2_limiter, timeout_duration, args.pid_file.as_deref())
     };
 
     let elapsed = session_start.elapsed();
@@ -686,6 +687,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
 
         // Print session duration and exit code.
         print_exit_summary(code, elapsed);
+    }
+
+    // Clean up PID file.
+    if let Some(ref pf) = args.pid_file {
+        let _ = std::fs::remove_file(pf);
     }
 
     exit_code
@@ -972,6 +978,7 @@ fn run_default(
     ca_file: NamedTempFile,
     zone2_limiter: Option<Arc<Zone2Limiter>>,
     timeout: Option<std::time::Duration>,
+    pid_file: Option<&std::path::Path>,
 ) -> anyhow::Result<i32> {
     let mut ll_cfg = LandlockConfig::new(&workspace);
     ll_cfg.read_only_paths.extend(extra_ro_paths);
@@ -995,6 +1002,12 @@ fn run_default(
     }
 
     let child = cmd.spawn()?;
+
+    if let Some(pf) = pid_file {
+        if let Err(e) = std::fs::write(pf, child.id().to_string()) {
+            warn!("failed to write PID file {:?}: {e}", pf);
+        }
+    }
 
     let access_log = AccessLog::open(&workspace.join("insilo-proxy.jsonl"))
         .map_err(|e| warn!("proxy access log open failed: {e}"))
@@ -1083,6 +1096,7 @@ fn run_with_namespace(
     ca_file: NamedTempFile,
     zone2_limiter: Option<Arc<Zone2Limiter>>,
     timeout: Option<std::time::Duration>,
+    pid_file: Option<&std::path::Path>,
 ) -> anyhow::Result<i32> {
     use nix::unistd::{ForkResult, fork};
 
@@ -1174,6 +1188,12 @@ fn run_with_namespace(
         // ── Parent ─────────────────────────────────────────────────────────
         ForkResult::Parent { child: child_pid_nix } => {
             let child_pid = child_pid_nix.as_raw() as u32;
+
+            if let Some(pf) = pid_file {
+                if let Err(e) = std::fs::write(pf, child_pid.to_string()) {
+                    warn!("failed to write PID file {:?}: {e}", pf);
+                }
+            }
 
             // Close the ends we don't need.
             drop(child_rdy.parent_write); // parent reads from child_read
@@ -1731,6 +1751,7 @@ mod tests {
             secret: vec![],
             extra_env: vec![],
             inherit_env: vec![],
+            pid_file: None,
             read_only: vec![ro_dir],
             extra_rw: vec![],
             cmd: vec!["echo".into()],
@@ -1765,6 +1786,7 @@ mod tests {
             secret: vec![],
             extra_env: vec![],
             inherit_env: vec![],
+            pid_file: None,
             read_only: vec![std::path::PathBuf::from("/nonexistent/path/xyz")],
             extra_rw: vec![],
             cmd: vec!["echo".into()],
@@ -1799,6 +1821,7 @@ mod tests {
             secret: vec![],
             extra_env: vec![],
             inherit_env: vec![],
+            pid_file: None,
             read_only: vec![],
             extra_rw: vec![std::path::PathBuf::from("/nonexistent/rw/path")],
             cmd: vec!["echo".into()],
@@ -1835,6 +1858,7 @@ mod tests {
             secret: vec![],
             extra_env: vec![],
             inherit_env: vec![],
+            pid_file: None,
             read_only: vec![],
             extra_rw: vec![rw_dir],
             cmd: vec!["echo".into()],
@@ -1875,6 +1899,7 @@ mod tests {
             secret: vec![],
             extra_env: vec![],
             inherit_env: vec![],
+            pid_file: None,
             read_only: vec![],
             extra_rw: vec![],
             cmd: vec!["echo".into()],
@@ -1910,6 +1935,7 @@ mod tests {
             secret: vec!["KEY=secret_value_12345".into()],
             extra_env: vec![],
             inherit_env: vec![],
+            pid_file: None,
             read_only: vec![],
             extra_rw: vec![],
             cmd: vec!["echo".into(), "hello".into()],

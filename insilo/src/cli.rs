@@ -220,6 +220,10 @@ pub struct RunArgs {
     #[arg(long = "write", value_name = "PATH", action = clap::ArgAction::Append)]
     pub extra_rw: Vec<std::path::PathBuf>,
 
+    /// Write the child process PID to a file (useful for external monitoring)
+    #[arg(long, value_name = "FILE")]
+    pub pid_file: Option<std::path::PathBuf>,
+
     /// Command and arguments to run inside the sandbox
     #[arg(trailing_var_arg = true, required = true)]
     pub cmd: Vec<String>,
@@ -680,6 +684,17 @@ mod tests {
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.inherit_env, vec!["LANG", "TERM"]);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_pid_file() {
+        let cli = Cli::parse_from(["insilo", "run", "--pid-file", "/tmp/insilo.pid", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.pid_file.unwrap().to_str().unwrap(), "/tmp/insilo.pid");
             }
             _ => panic!("expected Run"),
         }
