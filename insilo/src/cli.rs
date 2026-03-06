@@ -266,6 +266,12 @@ pub enum ConfigSubcommand {
         #[arg(short, long, value_name = "FILE")]
         config: Option<std::path::PathBuf>,
     },
+    /// Explain the security posture of the configuration in plain language
+    Explain {
+        /// Config file path
+        #[arg(short, long, value_name = "FILE")]
+        config: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -768,6 +774,18 @@ mod tests {
             Command::Config(a) => match a.subcommand {
                 ConfigSubcommand::Diff { config } => assert!(config.is_none()),
                 other => panic!("expected Diff, got {other:?}"),
+            },
+            _ => panic!("expected Config"),
+        }
+    }
+
+    #[test]
+    fn parse_config_explain() {
+        let cli = Cli::parse_from(["insilo", "config", "explain"]);
+        match cli.command {
+            Command::Config(a) => match a.subcommand {
+                ConfigSubcommand::Explain { config } => assert!(config.is_none()),
+                other => panic!("expected Explain, got {other:?}"),
             },
             _ => panic!("expected Config"),
         }

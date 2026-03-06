@@ -7,6 +7,7 @@ pub fn config(sub: ConfigSubcommand) -> i32 {
         ConfigSubcommand::Show { config } => show(config.as_ref()),
         ConfigSubcommand::Validate { config } => validate(config.as_ref()),
         ConfigSubcommand::Diff { config } => diff(config.as_ref()),
+        ConfigSubcommand::Explain { config } => explain(config.as_ref()),
     }
 }
 
@@ -54,6 +55,158 @@ fn diff(path: Option<&PathBuf>) -> i32 {
                 eprintln!("{grn}+{c}{rst}");
             }
         }
+    }
+
+    0
+}
+
+fn explain(path: Option<&PathBuf>) -> i32 {
+    let cfg = match Config::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("insilo: {e}");
+            return 1;
+        }
+    };
+
+    let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let (bold, dim, rst) = if color {
+        ("\x1b[1m", "\x1b[2m", "\x1b[0m")
+    } else {
+        ("", "", "")
+    };
+
+    println!("{bold}Security Posture Summary{rst}");
+    println!();
+
+    // Filesystem.
+    println!("{bold}Filesystem{rst}");
+    println!("  The agent has read-write access to: {bold}{}{rst}", cfg.sandbox.workspace.display());
+    if !cfg.sandbox.rw_paths.is_empty() {
+        for p in &cfg.sandbox.rw_paths {
+            println!("  Additional read-write: {}", p.display());
+        }
+    }
+    if !cfg.sandbox.read_only_paths.is_empty() {
+        for p in &cfg.sandbox.read_only_paths {
+            println!("  Read-only access: {}", p.display());
+        }
+    }
+    println!("  System paths ({dim}/usr, /lib, /etc, /proc, /dev{rst}) are read-only.");
+    println!("  All other filesystem paths are {bold}blocked{rst} by Landlock.");
+    println!();
+
+    // Network.
+    println!("{bold}Network{rst}");
+    if cfg.network.allow_hosts.is_empty() {
+        println!("  {bold}No Zone 1 hosts configured{rst} — the agent cannot call any external APIs.");
+        println!("  {dim}Secrets in [secrets] will never be injected.{rst}");
+    } else {
+        println!("  Zone 1 (full access + secret injection):");
+        for host in &cfg.network.allow_hosts {
+            let rules: Vec<&str> = cfg.network.zone1_path_rules.iter()
+                .filter(|r| r.host == *host)
+                .flat_map(|r| r.paths.iter().map(String::as_str))
+                .collect();
+            if rules.is_empty() {
+                println!("    • {host}  {dim}(all paths){rst}");
+            } else {
+                println!("    • {host}  {dim}(paths: {}){rst}", rules.join(", "));
+            }
+        }
+    }
+    if cfg.network.zone2_enabled {
+        let mut restrictions: Vec<String> = Vec::new();
+        if !cfg.network.zone2_allow_domains.is_empty() {
+            restrictions.push(format!("restricted to {} domain(s)", cfg.network.zone2_allow_domains.len()));
+        }
+        if let Some(n) = cfg.network.zone2_max_requests {
+            restrictions.push(format!("max {n} requests"));
+        }
+        if let Some(b) = cfg.network.zone2_max_bytes {
+            let mb = b as f64 / 1_000_000.0;
+            restrictions.push(format!("max {mb:.1} MB"));
+        }
+        let extra = if restrictions.is_empty() {
+            String::new()
+        } else {
+            format!("  {dim}({}){rst}", restrictions.join(", "))
+        };
+        println!("  Zone 2 (public web): {bold}enabled{rst} — GET/HEAD only, auth headers stripped{extra}");
+    } else {
+        println!("  Zone 2 (public web): {bold}disabled{rst} — no web browsing allowed");
+    }
+    if !cfg.network.blocked_hosts.is_empty() {
+        println!("  Explicitly blocked: {}", cfg.network.blocked_hosts.join(", "));
+    }
+    println!("  Zone 3 (internal IPs, localhost, metadata): always {bold}blocked{rst}");
+    println!();
+
+    // Secrets.
+    println!("{bold}Secrets{rst}");
+    if cfg.secrets.is_empty() {
+        println!("  No secrets configured.");
+    } else {
+        println!("  {} secret key(s) configured:", cfg.secrets.len());
+        for key in cfg.secrets.keys() {
+            println!("    • {key}  {dim}(injected via proxy for Zone 1 requests only){rst}");
+        }
+        println!("  {dim}Real values never enter the sandbox; the proxy substitutes placeholders.{rst}");
+    }
+    println!();
+
+    // Kernel isolation.
+    println!("{bold}Kernel Isolation{rst}");
+    println!("  Seccomp-BPF:       {}", if cfg.security.seccomp { "enabled" } else { "DISABLED" });
+    println!("  Network namespace: {}", if cfg.security.network_namespace { "enabled (all traffic forced through proxy)" } else { "disabled (proxy bypass possible)" });
+    if !cfg.security.drop_capabilities.is_empty() {
+        println!("  Dropped capabilities: {}", cfg.security.drop_capabilities.join(", "));
+    }
+    if let Some(ref t) = cfg.sandbox.timeout {
+        println!("  Timeout: {t}");
+    }
+    println!();
+
+    // Gate.
+    println!("{bold}Gate (human-in-the-loop){rst}");
+    if cfg.gate.enabled {
+        println!("  Gate is {bold}enabled{rst} — every tool call requires approval.");
+        if !cfg.gate.auto_approve.is_empty() {
+            println!("  {} auto-approve rule(s):", cfg.gate.auto_approve.len());
+            for r in &cfg.gate.auto_approve {
+                let pat = r.pattern.as_deref().map(|p| format!(" containing \"{p}\"")).unwrap_or_default();
+                println!("    • {}{pat}", r.action);
+            }
+        }
+        if !cfg.gate.auto_deny.is_empty() {
+            println!("  {} auto-deny rule(s):", cfg.gate.auto_deny.len());
+            for r in &cfg.gate.auto_deny {
+                let pat = r.pattern.as_deref().map(|p| format!(" containing \"{p}\"")).unwrap_or_default();
+                println!("    • {}{pat}", r.action);
+            }
+        }
+        if let Some(t) = cfg.gate.timeout_secs {
+            println!("  Unanswered requests auto-denied after {t}s.");
+        }
+        if let Some(r) = cfg.gate.max_calls_per_minute {
+            println!("  Rate limit: {r} calls/minute (excess auto-denied).");
+        }
+        if !cfg.gate.allowed_tools.is_empty() {
+            println!("  Only {} tool(s) allowed: {}", cfg.gate.allowed_tools.len(), cfg.gate.allowed_tools.join(", "));
+        }
+    } else {
+        println!("  Gate is {bold}disabled{rst} — the agent can use tools freely.");
+    }
+    println!();
+
+    // Inherited env.
+    if !cfg.sandbox.inherit_env.is_empty() {
+        println!("{bold}Inherited Environment{rst}");
+        println!("  The following host environment variables are passed to the agent:");
+        for v in &cfg.sandbox.inherit_env {
+            println!("    • {v}");
+        }
+        println!();
     }
 
     0
@@ -900,6 +1053,29 @@ mod tests {
         cfg.network.allow_hosts.push("api.anthropic.com".into());
         std::fs::write(&cfg_path, cfg.to_toml()).unwrap();
         let result = diff(Some(&cfg_path));
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn explain_default_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, Config::default_config().to_toml()).unwrap();
+        let result = explain(Some(&cfg_path));
+        assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn explain_with_secrets_and_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        let mut cfg = Config::default_config();
+        cfg.network.allow_hosts.push("api.anthropic.com".into());
+        cfg.secrets.insert("ANTHROPIC_API_KEY".into(), "sk-test".into());
+        cfg.gate.enabled = true;
+        cfg.gate.auto_approve.push(GateAutoApproveRule { action: "read_file".into(), pattern: None });
+        std::fs::write(&cfg_path, cfg.to_toml()).unwrap();
+        let result = explain(Some(&cfg_path));
         assert_eq!(result, 0);
     }
 }
