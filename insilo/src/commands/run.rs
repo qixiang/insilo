@@ -643,6 +643,8 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             None
         };
 
+    let session_start = std::time::Instant::now();
+
     let exit_code = if namespace_enabled {
         run_with_namespace(
             cmd,
@@ -665,13 +667,26 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         run_default(cmd, workspace, seccomp_enabled, landlock_enabled, proxy_std, dns_std, classifier, vault, ca, extra_ro_paths, extra_rw_resolved, ca_file, zone2_limiter, timeout_duration)
     };
 
-    // Print gate session summary after the agent exits.
-    if let Some(guard) = &_mcp_guard {
-        guard.print_session_summary();
-    }
+    let elapsed = session_start.elapsed();
 
-    // Print proxy session summary (always — proxy is always running).
-    print_proxy_session_summary(&proxy_log_path, proxy_log_start);
+    // Resolve the exit code (print error if the sandbox failed).
+    let code = match &exit_code {
+        Ok(c) => *c,
+        Err(_) => 1,
+    };
+
+    if !args.quiet {
+        // Print gate session summary after the agent exits.
+        if let Some(guard) = &_mcp_guard {
+            guard.print_session_summary();
+        }
+
+        // Print proxy session summary (always — proxy is always running).
+        print_proxy_session_summary(&proxy_log_path, proxy_log_start);
+
+        // Print session duration and exit code.
+        print_exit_summary(code, elapsed);
+    }
 
     exit_code
 }
@@ -729,6 +744,37 @@ fn print_proxy_session_summary(log_path: &std::path::Path, start_offset: u64) {
         let parts: Vec<String> = reason_vec.iter().map(|(r, c)| format!("{r}:{c}")).collect();
         eprintln!("  blocked: {}", parts.join(" · "));
     }
+}
+
+fn print_exit_summary(exit_code: i32, elapsed: std::time::Duration) {
+    use std::io::IsTerminal;
+
+    let color = std::io::stderr().is_terminal();
+    let (bold, dim, grn, red, rst) = if color {
+        ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[0m")
+    } else {
+        ("", "", "", "", "")
+    };
+
+    let secs = elapsed.as_secs();
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    let dur = if h > 0 {
+        format!("{h}h{m}m{s}s")
+    } else if m > 0 {
+        format!("{m}m{s}s")
+    } else {
+        format!("{s}s")
+    };
+
+    let code_str = if exit_code == 0 {
+        format!("{grn}0{rst}")
+    } else {
+        format!("{red}{exit_code}{rst}")
+    };
+
+    eprintln!("{bold}insilo{rst} session ended  {dim}exit {rst}{code_str}  {dim}duration {dur}{rst}");
 }
 
 fn fmt_proxy_bytes(bytes: u64) -> String {
