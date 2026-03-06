@@ -97,6 +97,10 @@ pub struct LogArgs {
     /// Show combined session statistics instead of individual entries
     #[arg(long)]
     pub stats: bool,
+
+    /// Show a visual timeline of activity (requests per minute)
+    #[arg(long)]
+    pub timeline: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -410,6 +414,18 @@ mod tests {
                 assert!(!args.json);
                 assert!(!args.count);
                 assert!(!args.stats);
+                assert!(!args.timeline);
+            }
+            _ => panic!("expected Log"),
+        }
+    }
+
+    #[test]
+    fn parse_log_timeline_flag() {
+        let cli = Cli::parse_from(["insilo", "log", "--timeline"]);
+        match cli.command {
+            Command::Log(args) => {
+                assert!(args.timeline);
             }
             _ => panic!("expected Log"),
         }

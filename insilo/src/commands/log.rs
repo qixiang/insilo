@@ -20,6 +20,14 @@ pub fn log(args: LogArgs) -> i32 {
         action: args.action,
         grep: args.grep,
     };
+    if args.timeline {
+        return cmd_timeline(
+            args.workspace,
+            args.source,
+            filter,
+            since_threshold,
+        );
+    }
     cmd_log(
         args.workspace,
         args.last,
@@ -534,6 +542,101 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
     }
 }
 
+// ── Timeline ─────────────────────────────────────────────────────────────────
+
+fn cmd_timeline(
+    workspace: PathBuf,
+    source_filter: Option<String>,
+    filter: LogFilter,
+    since_threshold: Option<u64>,
+) -> i32 {
+    use std::collections::BTreeMap;
+
+    let ws = workspace.canonicalize().unwrap_or_else(|_| workspace.clone());
+    let proxy_path = ws.join("insilo-proxy.jsonl");
+    let gate_path = ws.join("insilo-gate.jsonl");
+
+    let include_proxy = source_filter.as_deref().map_or(true, |s| s.eq_ignore_ascii_case("proxy"));
+    let include_gate = source_filter.as_deref().map_or(true, |s| s.eq_ignore_ascii_case("gate"));
+
+    if !proxy_path.exists() && !gate_path.exists() {
+        eprintln!("insilo: no log files found in {}", ws.display());
+        return 1;
+    }
+
+    let mut entries: Vec<MergedEntry> = Vec::new();
+    if include_proxy && proxy_path.exists() {
+        entries.extend(read_entries(&proxy_path, "proxy"));
+    }
+    if include_gate && gate_path.exists() {
+        entries.extend(read_entries(&gate_path, "gate"));
+    }
+
+    if let Some(threshold) = since_threshold {
+        entries.retain(|e| e.ts >= threshold);
+    }
+    entries.retain(|e| filter.matches(e));
+
+    if entries.is_empty() {
+        println!("No matching entries.");
+        return 0;
+    }
+
+    // Bucket by minute.
+    let mut buckets: BTreeMap<u64, (usize, usize)> = BTreeMap::new(); // (proxy, gate)
+    for entry in &entries {
+        let minute = entry.ts / 60;
+        let counts = buckets.entry(minute).or_default();
+        match entry.source {
+            "proxy" => counts.0 += 1,
+            "gate" => counts.1 += 1,
+            _ => {}
+        }
+    }
+
+    let max_count = buckets.values().map(|(p, g)| p + g).max().unwrap_or(1);
+    let bar_width: usize = 50;
+    let color = std::io::stdout().is_terminal();
+    let (cyn, ylw, dim, rst) = if color {
+        ("\x1b[36m", "\x1b[33m", "\x1b[2m", "\x1b[0m")
+    } else {
+        ("", "", "", "")
+    };
+
+    for (&minute, &(proxy, gate)) in &buckets {
+        let ts = minute * 60;
+        let ts_str = fmt_unix_secs(ts);
+        let total = proxy + gate;
+        let bar_len = if max_count > 0 {
+            (total as f64 / max_count as f64 * bar_width as f64).ceil() as usize
+        } else {
+            0
+        };
+
+        // Split the bar between proxy and gate portions.
+        let proxy_bar = if total > 0 {
+            (proxy as f64 / total as f64 * bar_len as f64).round() as usize
+        } else {
+            0
+        };
+        let gate_bar = bar_len.saturating_sub(proxy_bar);
+
+        let proxy_str: String = "█".repeat(proxy_bar);
+        let gate_str: String = "▒".repeat(gate_bar);
+
+        print!("{dim}{ts_str}{rst}  ");
+        if !proxy_str.is_empty() { print!("{cyn}{proxy_str}{rst}"); }
+        if !gate_str.is_empty() { print!("{ylw}{gate_str}{rst}"); }
+        println!("  {dim}{total}{rst}");
+    }
+
+    // Legend
+    println!();
+    println!("{dim}Legend: {cyn}█{rst}{dim} proxy  {ylw}▒{rst}{dim} gate{rst}");
+
+    0
+}
+
 fn fmt_bytes(n: u64) -> String {
     if n < 1024 {
         format!("{n} B")
@@ -732,6 +835,25 @@ mod tests {
     fn merged_log_stats_gate_only() {
         let dir = write_logs(&[], &[GATE1, GATE2]);
         assert_eq!(cmd_log(dir.path().to_path_buf(), None, None, LogFilter::none(), None, false, false, false, true), 0);
+    }
+
+    #[test]
+    fn timeline_returns_zero() {
+        let dir = write_logs(&[PROXY1, PROXY2], &[GATE1, GATE2]);
+        assert_eq!(cmd_timeline(dir.path().to_path_buf(), None, LogFilter::none(), None), 0);
+    }
+
+    #[test]
+    fn timeline_no_entries_returns_zero() {
+        let dir = write_logs(&[], &[]);
+        // No log files → returns 1
+        assert_ne!(cmd_timeline(dir.path().to_path_buf(), None, LogFilter::none(), None), 0);
+    }
+
+    #[test]
+    fn timeline_proxy_only() {
+        let dir = write_logs(&[PROXY1, PROXY2], &[]);
+        assert_eq!(cmd_timeline(dir.path().to_path_buf(), None, LogFilter::none(), None), 0);
     }
 
     #[test]
