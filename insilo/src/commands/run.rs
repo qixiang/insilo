@@ -642,6 +642,22 @@ fn print_proxy_session_summary(log_path: &std::path::Path, start_offset: u64) {
         "Proxy session: {} requests · Z1:{zone1} Z2:{zone2} Z3:{zone3} blocked:{blocked} · {bytes_str}",
         total
     );
+
+    // Show block reason breakdown if there were blocked requests.
+    if blocked > 0 {
+        use std::collections::HashMap;
+        let mut reasons: HashMap<&str, usize> = HashMap::new();
+        for e in &entries {
+            if e["blocked"].as_bool() == Some(true) {
+                let r = e["reason"].as_str().unwrap_or("unknown");
+                *reasons.entry(r).or_default() += 1;
+            }
+        }
+        let mut reason_vec: Vec<(&&str, &usize)> = reasons.iter().collect();
+        reason_vec.sort_by(|a, b| b.1.cmp(a.1));
+        let parts: Vec<String> = reason_vec.iter().map(|(r, c)| format!("{r}:{c}")).collect();
+        eprintln!("  blocked: {}", parts.join(" · "));
+    }
 }
 
 fn fmt_proxy_bytes(bytes: u64) -> String {
@@ -1232,6 +1248,20 @@ mod tests {
             serde_json::json!({"ts":3,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"duration_ms":1}),
         ]);
         // Confirm it runs without panicking and processes all zones.
+        print_proxy_session_summary(&log, 0);
+    }
+
+    #[test]
+    fn proxy_summary_shows_block_reasons() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("insilo-proxy.jsonl");
+        write_proxy_log(&log, &[
+            serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.a.com","path":"/v1","status":200,"bytes":100,"duration_ms":10}),
+            serde_json::json!({"ts":2,"zone":3,"method":"GET","host":"10.0.0.1","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}),
+            serde_json::json!({"ts":3,"zone":2,"method":"POST","host":"pub.com","path":"/","blocked":true,"reason":"method_not_allowed","duration_ms":1}),
+            serde_json::json!({"ts":4,"zone":3,"method":"GET","host":"evil.com","path":"/","blocked":true,"reason":"zone3_blocked","duration_ms":1}),
+        ]);
+        // Should print both the main line and the block reason breakdown.
         print_proxy_session_summary(&log, 0);
     }
 
