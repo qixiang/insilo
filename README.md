@@ -86,7 +86,7 @@ cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 insilo run -- <command> [args...]
 insilo run -- bash                    # interactive shell
 insilo run -- claude                  # Claude Code
-insilo run --preset-ready -- opencode # after insilo init --preset opencode
+insilo run --config insilo.toml -- opencode  # with a config file
 ```
 
 **Key flags:**

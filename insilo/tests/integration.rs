@@ -349,3 +349,204 @@ fn gate_log_missing_workspace() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("not found"));
 }
+
+// ── insilo config validate with invalid file ────────────────────────────────
+
+#[test]
+fn config_validate_invalid_toml() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(&cfg, "this is not valid toml {{{{").unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--config"])
+        .arg(&cfg)
+        .output()
+        .expect("failed to run insilo");
+    assert!(!output.status.success());
+}
+
+// ── insilo init --force ─────────────────────────────────────────────────────
+
+#[test]
+fn init_force_overwrites() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("insilo.toml");
+    std::fs::write(&out, "old content").unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["init", "--force", "--output"])
+        .arg(&out)
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let content = std::fs::read_to_string(&out).unwrap();
+    assert_ne!(content, "old content");
+    assert!(content.contains("[sandbox]"));
+}
+
+// ── insilo run --dry-run with config file ───────────────────────────────────
+
+#[test]
+fn run_dry_run_with_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg,
+        "[sandbox]\nworkspace = \"/tmp/test\"\n\
+         [network]\nzone2_enabled = true\nallow_hosts = [\"api.example.com\"]\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["run", "--dry-run", "--config"])
+        .arg(&cfg)
+        .args(["--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("api.example.com"));
+}
+
+// ── insilo completions fish ─────────────────────────────────────────────────
+
+#[test]
+fn completions_fish() {
+    let output = Command::new(insilo_bin())
+        .args(["completions", "fish"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("insilo"));
+}
+
+// ── insilo unknown subcommand ───────────────────────────────────────────────
+
+#[test]
+fn unknown_subcommand_fails() {
+    let output = Command::new(insilo_bin())
+        .args(["nonexistent-command"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(!output.status.success());
+}
+
+// ── insilo config show with secrets ─────────────────────────────────────────
+
+#[test]
+fn config_show_includes_secrets_section() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg,
+        "[sandbox]\nworkspace = \".\"\n\
+         [secrets]\nMY_KEY = \"super-secret-value\"\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["config", "show", "--config"])
+        .arg(&cfg)
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("MY_KEY"));
+}
+
+// ── insilo log on empty workspace ───────────────────────────────────────────
+
+#[test]
+fn log_missing_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["log", "--workspace"])
+        .arg(tmp.path())
+        .output()
+        .expect("failed to run insilo");
+    // Should fail gracefully — no log files to read.
+    assert!(!output.status.success());
+}
+
+// ── insilo proxy stats on empty workspace ───────────────────────────────────
+
+#[test]
+fn proxy_stats_missing_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["proxy", "stats", "--workspace"])
+        .arg(tmp.path())
+        .output()
+        .expect("failed to run insilo");
+    assert!(!output.status.success());
+}
+
+// ── insilo gate stats on empty workspace ────────────────────────────────────
+
+#[test]
+fn gate_stats_missing_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["gate", "stats", "--workspace"])
+        .arg(tmp.path())
+        .output()
+        .expect("failed to run insilo");
+    assert!(!output.status.success());
+}
+
+// ── insilo init --preset opencode ───────────────────────────────────────────
+
+#[test]
+fn init_preset_opencode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("insilo.toml");
+    let output = Command::new(insilo_bin())
+        .args(["init", "--preset", "opencode", "--output"])
+        .arg(&out)
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let content = std::fs::read_to_string(&out).unwrap();
+    assert!(content.contains("api.openai.com"));
+}
+
+// ── insilo init --preset aider ──────────────────────────────────────────────
+
+#[test]
+fn init_preset_aider() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("insilo.toml");
+    let output = Command::new(insilo_bin())
+        .args(["init", "--preset", "aider", "--output"])
+        .arg(&out)
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let content = std::fs::read_to_string(&out).unwrap();
+    assert!(content.contains("api.deepseek.com"));
+}
+
+// ── insilo run --dry-run secret masking ─────────────────────────────────────
+
+#[test]
+fn run_dry_run_masks_multiple_secrets() {
+    let output = Command::new(insilo_bin())
+        .args([
+            "run",
+            "--dry-run",
+            "--secret",
+            "KEY1=secret1",
+            "--secret",
+            "KEY2=secret2",
+            "--",
+            "echo",
+        ])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Real values must not appear in dry-run output.
+    assert!(!stdout.contains("secret1"));
+    assert!(!stdout.contains("secret2"));
+    // But keys should be visible.
+    assert!(stdout.contains("KEY1"));
+    assert!(stdout.contains("KEY2"));
+}
