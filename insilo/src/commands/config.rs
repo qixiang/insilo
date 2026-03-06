@@ -29,7 +29,7 @@ fn diff(path: Option<&PathBuf>) -> i32 {
         return 0;
     }
 
-    let color = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let color = super::color::use_color(&std::io::stderr());
     let (grn, red, dim, rst) = if color {
         ("\x1b[32m", "\x1b[31m", "\x1b[2m", "\x1b[0m")
     } else {
@@ -69,7 +69,7 @@ fn explain(path: Option<&PathBuf>) -> i32 {
         }
     };
 
-    let color = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let color = super::color::use_color(&std::io::stdout());
     let (bold, dim, rst) = if color {
         ("\x1b[1m", "\x1b[2m", "\x1b[0m")
     } else {

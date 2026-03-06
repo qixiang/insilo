@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 
 /// Exit-0 when all checks pass or only warnings; exit-1 on any error.
 pub fn doctor(config_path: Option<&PathBuf>) -> i32 {
-    use std::io::{IsTerminal, Write};
+    use std::io::Write;
 
-    let color = std::io::stdout().is_terminal();
+    let color = super::color::use_color(&std::io::stdout());
     let mut out = std::io::stdout().lock();
 
     let (grn, red, yel, dim, rst) = if color {

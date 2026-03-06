@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    io::{IsTerminal, Write},
+    io::Write,
     path::PathBuf,
     thread,
     time::Duration,
@@ -52,7 +52,7 @@ fn cmd_log(
         }
     }
 
-    let color = !json && std::io::stdout().is_terminal();
+    let color = !json && super::color::use_color(&std::io::stdout());
 
     // ── Read and display existing entries ─────────────────────────────────────
 
@@ -320,7 +320,7 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         return 0;
     }
 
-    let color = std::io::stdout().is_terminal();
+    let color = super::color::use_color(&std::io::stdout());
     let stdout = std::io::stdout();
     let mut out = std::io::BufWriter::new(stdout.lock());
 

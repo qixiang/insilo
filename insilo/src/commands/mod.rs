@@ -1,4 +1,5 @@
 pub mod clean;
+pub mod color;
 pub mod config;
 pub mod doctor;
 pub mod gate;

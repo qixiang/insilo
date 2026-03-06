@@ -747,9 +747,7 @@ fn print_proxy_session_summary(log_path: &std::path::Path, start_offset: u64) {
 }
 
 fn print_exit_summary(exit_code: i32, elapsed: std::time::Duration) {
-    use std::io::IsTerminal;
-
-    let color = std::io::stderr().is_terminal();
+    let color = super::color::use_color(&std::io::stderr());
     let (bold, dim, grn, red, rst) = if color {
         ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[0m")
     } else {
@@ -789,9 +787,9 @@ fn fmt_proxy_bytes(bytes: u64) -> String {
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
 fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>, landlock_enabled: bool, session_name: Option<&str>, cmd: &[String]) {
-    use std::io::{IsTerminal, Write};
+    use std::io::Write;
 
-    let color = std::io::stderr().is_terminal();
+    let color = super::color::use_color(&std::io::stderr());
     let mut err = std::io::stderr().lock();
 
     let (bold, dim, grn, red, cyn, rst) = if color {

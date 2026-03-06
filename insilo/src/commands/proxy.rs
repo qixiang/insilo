@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    io::{IsTerminal, Write},
+    io::Write,
     path::PathBuf,
     thread,
     time::Duration,
@@ -186,7 +186,7 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         return 0;
     }
 
-    let color = std::io::stdout().is_terminal();
+    let color = super::color::use_color(&std::io::stdout());
     let mut out = std::io::stdout().lock();
 
     let _ = writeln!(out, "Proxy log: {}", log_path.display());
@@ -361,7 +361,7 @@ fn cmd_log(
         }
     }
 
-    let color = !json && std::io::stdout().is_terminal();
+    let color = !json && super::color::use_color(&std::io::stdout());
 
     // ── Display existing entries ───────────────────────────────────────────────
     let content = std::fs::read_to_string(&log_path).unwrap_or_default();

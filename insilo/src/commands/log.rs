@@ -1,7 +1,7 @@
 //! `insilo log` — unified chronological view of proxy + gate logs.
 
 use std::{
-    io::{IsTerminal, Write},
+    io::Write,
     path::PathBuf,
     thread,
     time::Duration,
@@ -164,7 +164,7 @@ fn cmd_log(
         }
     }
 
-    let color = !json && std::io::stdout().is_terminal();
+    let color = !json && super::color::use_color(&std::io::stdout());
 
     // ── Read and merge ───────────────────────────────────────────────────────
     let mut entries: Vec<MergedEntry> = Vec::new();
@@ -642,7 +642,7 @@ fn cmd_timeline(
 
     let max_count = buckets.values().map(|(p, g)| p + g).max().unwrap_or(1);
     let bar_width: usize = 50;
-    let color = std::io::stdout().is_terminal();
+    let color = super::color::use_color(&std::io::stdout());
     let (cyn, ylw, dim, rst) = if color {
         ("\x1b[36m", "\x1b[33m", "\x1b[2m", "\x1b[0m")
     } else {
