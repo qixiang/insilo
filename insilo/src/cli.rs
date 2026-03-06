@@ -70,6 +70,18 @@ pub struct LogArgs {
     #[arg(long)]
     pub blocked: bool,
 
+    /// Filter proxy entries whose host contains PATTERN (gate entries are excluded)
+    #[arg(long, value_name = "PATTERN")]
+    pub host: Option<String>,
+
+    /// Filter gate entries whose action matches PATTERN (proxy entries are excluded)
+    #[arg(long, value_name = "PATTERN")]
+    pub action: Option<String>,
+
+    /// Full-text search across all entry fields (substring match)
+    #[arg(long, value_name = "PATTERN")]
+    pub grep: Option<String>,
+
     /// Follow new entries as they are appended (like tail -f)
     #[arg(short, long)]
     pub follow: bool,
@@ -388,6 +400,41 @@ mod tests {
         match cli.command {
             Command::Log(args) => {
                 assert!(args.blocked);
+            }
+            _ => panic!("expected Log"),
+        }
+    }
+
+    #[test]
+    fn parse_log_host_filter() {
+        let cli = Cli::parse_from(["insilo", "log", "--host", "anthropic"]);
+        match cli.command {
+            Command::Log(args) => {
+                assert_eq!(args.host.as_deref(), Some("anthropic"));
+                assert!(args.action.is_none());
+                assert!(args.grep.is_none());
+            }
+            _ => panic!("expected Log"),
+        }
+    }
+
+    #[test]
+    fn parse_log_action_filter() {
+        let cli = Cli::parse_from(["insilo", "log", "--action", "bash"]);
+        match cli.command {
+            Command::Log(args) => {
+                assert_eq!(args.action.as_deref(), Some("bash"));
+            }
+            _ => panic!("expected Log"),
+        }
+    }
+
+    #[test]
+    fn parse_log_grep_filter() {
+        let cli = Cli::parse_from(["insilo", "log", "--grep", "error"]);
+        match cli.command {
+            Command::Log(args) => {
+                assert_eq!(args.grep.as_deref(), Some("error"));
             }
             _ => panic!("expected Log"),
         }
