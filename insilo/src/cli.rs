@@ -161,6 +161,10 @@ pub struct RunArgs {
     #[arg(long)]
     pub no_landlock: bool,
 
+    /// Name this session (shown in banner and session summary)
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+
     /// Suppress the startup banner (useful for scripts and CI)
     #[arg(long)]
     pub quiet: bool,
@@ -1241,6 +1245,28 @@ mod tests {
                 other => panic!("expected Log, got {other:?}"),
             },
             _ => panic!("expected Proxy"),
+        }
+    }
+
+    #[test]
+    fn parse_run_name_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--name", "my-project", "--", "claude"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert_eq!(args.name.as_deref(), Some("my-project"));
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_name_default_none() {
+        let cli = Cli::parse_from(["insilo", "run", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.name.is_none());
+            }
+            _ => panic!("expected Run"),
         }
     }
 

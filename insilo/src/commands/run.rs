@@ -524,7 +524,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let landlock_enabled = !args.no_landlock;
 
     if !args.quiet {
-        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration, landlock_enabled);
+        print_startup_banner(&cfg, proxy_port, dns_port, timeout_duration, landlock_enabled, args.name.as_deref());
     }
 
     // ── Build child Command ─────────────────────────────────────────────────
@@ -671,7 +671,7 @@ fn fmt_proxy_bytes(bytes: u64) -> String {
 }
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
-fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>, landlock_enabled: bool) {
+fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: Option<std::time::Duration>, landlock_enabled: bool, session_name: Option<&str>) {
     use std::io::{IsTerminal, Write};
 
     let color = std::io::stderr().is_terminal();
@@ -689,7 +689,8 @@ fn print_startup_banner(cfg: &Config, proxy_port: u16, dns_port: u16, timeout: O
     let ws = cfg.sandbox.workspace.canonicalize()
         .unwrap_or_else(|_| cfg.sandbox.workspace.clone());
 
-    let _ = writeln!(err, "{bold}insilo sandbox{rst}  {dim}proxy :{proxy_port}  dns :{dns_port}{rst}");
+    let name_str = session_name.map(|n| format!("  {cyn}{n}{rst}")).unwrap_or_default();
+    let _ = writeln!(err, "{bold}insilo sandbox{rst}{name_str}  {dim}proxy :{proxy_port}  dns :{dns_port}{rst}");
     let _ = writeln!(err, "  workspace  {}", ws.display());
 
     // Extra Landlock paths (from config + CLI).
@@ -1289,19 +1290,19 @@ mod tests {
     #[test]
     fn startup_banner_default_config_does_not_panic() {
         let cfg = Config::default_config();
-        print_startup_banner(&cfg, 8080, 5353, None, true);
+        print_startup_banner(&cfg, 8080, 5353, None, true, None);
     }
 
     #[test]
     fn startup_banner_no_zone1_hosts() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true);
+        print_startup_banner(&cfg, 1234, 5678, None, true, None);
     }
 
     #[test]
     fn startup_banner_many_zone1_hosts() {
         let cfg = make_cfg(true, vec!["a.com", "b.com", "c.com", "d.com", "e.com"], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true);
+        print_startup_banner(&cfg, 1234, 5678, None, true, None);
     }
 
     #[test]
@@ -1321,7 +1322,7 @@ mod tests {
                 allowed_tools: vec!["read_file".into(), "bash".into()],
             },
         };
-        print_startup_banner(&cfg, 9999, 4444, None, true);
+        print_startup_banner(&cfg, 9999, 4444, None, true, None);
     }
 
     // ── validate_or_create_workspace ─────────────────────────────────────────
@@ -1480,7 +1481,13 @@ mod tests {
     #[test]
     fn startup_banner_with_timeout() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, Some(std::time::Duration::from_secs(1800)), true);
+        print_startup_banner(&cfg, 1234, 5678, Some(std::time::Duration::from_secs(1800)), true, None);
+    }
+
+    #[test]
+    fn startup_banner_with_name() {
+        let cfg = make_cfg(true, vec![], false, false, false);
+        print_startup_banner(&cfg, 1234, 5678, None, true, Some("my-project"));
     }
 
     #[test]
@@ -1514,6 +1521,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             gate: false,
+            name: None,
             quiet: false,
             timeout: None,
             dry_run: true,
@@ -1546,6 +1554,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             gate: false,
+            name: None,
             quiet: false,
             timeout: None,
             dry_run: true,
@@ -1578,6 +1587,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             gate: false,
+            name: None,
             quiet: false,
             timeout: None,
             dry_run: true,
@@ -1612,6 +1622,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             gate: false,
+            name: None,
             quiet: false,
             timeout: None,
             dry_run: true,
@@ -1650,6 +1661,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             gate: false,
+            name: None,
             quiet: false,
             timeout: None,
             dry_run: true,
@@ -1683,6 +1695,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             gate: false,
+            name: None,
             quiet: false,
             timeout: Some("30m".into()),
             dry_run: true,
