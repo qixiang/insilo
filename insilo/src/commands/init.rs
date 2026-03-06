@@ -4,7 +4,127 @@ use std::path::PathBuf;
 
 const DEFAULT_CONFIG: &str = include_str!("../../../data/config.toml");
 
-pub fn init(output: Option<PathBuf>, force: bool) -> i32 {
+/// Return a preset config for a known agent, or `None` if the name is unknown.
+fn preset_config(name: &str) -> Option<&'static str> {
+    match name {
+        "claude" => Some(PRESET_CLAUDE),
+        "opencode" => Some(PRESET_OPENCODE),
+        "aider" => Some(PRESET_AIDER),
+        _ => None,
+    }
+}
+
+const PRESET_CLAUDE: &str = r#"# insilo preset: claude
+# Tailored for Claude Code (claude-code CLI)
+
+[sandbox]
+workspace = "."
+# name = "claude-project"
+# timeout = "2h"
+
+[network]
+zone2_enabled = true
+allow_hosts = [
+    "api.anthropic.com",
+    "statsig.anthropic.com",
+    "sentry.io",
+]
+# zone2_allow_domains = ["docs.python.org", "pypi.org", "npmjs.com"]
+
+[secrets]
+# ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
+
+[gate]
+enabled = true
+# Auto-approve safe read operations
+# [[gate.auto_approve]]
+# action = "Read"
+# [[gate.auto_approve]]
+# action = "Grep"
+# [[gate.auto_approve]]
+# action = "Glob"
+
+[security]
+seccomp = true
+network_namespace = false
+drop_capabilities = [
+    "CAP_NET_RAW",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_ADMIN",
+    "CAP_MKNOD",
+]
+"#;
+
+const PRESET_OPENCODE: &str = r#"# insilo preset: opencode
+# Tailored for OpenCode (https://github.com/opencode-ai/opencode)
+
+[sandbox]
+workspace = "."
+# name = "opencode-project"
+# timeout = "2h"
+
+[network]
+zone2_enabled = true
+allow_hosts = [
+    "api.anthropic.com",
+    "api.openai.com",
+    "generativelanguage.googleapis.com",
+]
+
+[secrets]
+# ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
+# OPENAI_API_KEY = "$OPENAI_API_KEY"
+
+[gate]
+enabled = false
+
+[security]
+seccomp = true
+network_namespace = false
+drop_capabilities = [
+    "CAP_NET_RAW",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_ADMIN",
+    "CAP_MKNOD",
+]
+"#;
+
+const PRESET_AIDER: &str = r#"# insilo preset: aider
+# Tailored for Aider (https://aider.chat)
+
+[sandbox]
+workspace = "."
+# name = "aider-project"
+# timeout = "2h"
+
+[network]
+zone2_enabled = true
+allow_hosts = [
+    "api.anthropic.com",
+    "api.openai.com",
+    "generativelanguage.googleapis.com",
+    "api.deepseek.com",
+]
+
+[secrets]
+# ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
+# OPENAI_API_KEY = "$OPENAI_API_KEY"
+
+[gate]
+enabled = false
+
+[security]
+seccomp = true
+network_namespace = false
+drop_capabilities = [
+    "CAP_NET_RAW",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_ADMIN",
+    "CAP_MKNOD",
+]
+"#;
+
+pub fn init(output: Option<PathBuf>, force: bool, preset: Option<&str>) -> i32 {
     let path = output.unwrap_or_else(|| PathBuf::from("insilo.toml"));
 
     if path.exists() && !force {
@@ -15,12 +135,25 @@ pub fn init(output: Option<PathBuf>, force: bool) -> i32 {
         return 1;
     }
 
-    if let Err(e) = std::fs::write(&path, DEFAULT_CONFIG) {
+    let content = match preset {
+        Some(name) => match preset_config(name) {
+            Some(cfg) => cfg,
+            None => {
+                eprintln!("insilo: unknown preset \"{name}\"");
+                eprintln!("      available presets: claude, opencode, aider");
+                return 1;
+            }
+        },
+        None => DEFAULT_CONFIG,
+    };
+
+    if let Err(e) = std::fs::write(&path, content) {
         eprintln!("insilo: cannot write {}: {e}", path.display());
         return 1;
     }
 
-    eprintln!("insilo: wrote {}", path.display());
+    let preset_note = preset.map(|p| format!(" (preset: {p})")).unwrap_or_default();
+    eprintln!("insilo: wrote {}{preset_note}", path.display());
     eprintln!("      Edit it, then run: insilo run -- <your-command>");
     0
 }
@@ -33,7 +166,7 @@ mod tests {
     fn init_writes_config_file() {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("insilo.toml");
-        let result = init(Some(out.clone()), false);
+        let result = init(Some(out.clone()), false, None);
         assert_eq!(result, 0);
         assert!(out.exists());
         let content = std::fs::read_to_string(&out).unwrap();
@@ -47,7 +180,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("insilo.toml");
         std::fs::write(&out, "existing content").unwrap();
-        let result = init(Some(out.clone()), false);
+        let result = init(Some(out.clone()), false, None);
         assert_ne!(result, 0);
         // Original file must be untouched.
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "existing content");
@@ -58,7 +191,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("insilo.toml");
         std::fs::write(&out, "old content").unwrap();
-        let result = init(Some(out.clone()), true);
+        let result = init(Some(out.clone()), true, None);
         assert_eq!(result, 0);
         let content = std::fs::read_to_string(&out).unwrap();
         assert_ne!(content, "old content");
@@ -72,5 +205,58 @@ mod tests {
         // We can't easily control cwd in tests, so just verify the path logic.
         let path = None::<PathBuf>.unwrap_or_else(|| PathBuf::from("insilo.toml"));
         assert_eq!(path, PathBuf::from("insilo.toml"));
+    }
+
+    #[test]
+    fn init_preset_claude() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("insilo.toml");
+        let result = init(Some(out.clone()), false, Some("claude"));
+        assert_eq!(result, 0);
+        let content = std::fs::read_to_string(&out).unwrap();
+        let cfg: crate::config::Config = toml::from_str(&content).unwrap();
+        assert!(cfg.network.allow_hosts.contains(&"api.anthropic.com".to_string()));
+        assert!(cfg.gate.enabled);
+    }
+
+    #[test]
+    fn init_preset_opencode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("insilo.toml");
+        let result = init(Some(out.clone()), false, Some("opencode"));
+        assert_eq!(result, 0);
+        let content = std::fs::read_to_string(&out).unwrap();
+        let cfg: crate::config::Config = toml::from_str(&content).unwrap();
+        assert!(cfg.network.allow_hosts.contains(&"api.openai.com".to_string()));
+        assert!(!cfg.gate.enabled);
+    }
+
+    #[test]
+    fn init_preset_aider() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("insilo.toml");
+        let result = init(Some(out.clone()), false, Some("aider"));
+        assert_eq!(result, 0);
+        let content = std::fs::read_to_string(&out).unwrap();
+        let cfg: crate::config::Config = toml::from_str(&content).unwrap();
+        assert!(cfg.network.allow_hosts.contains(&"api.deepseek.com".to_string()));
+    }
+
+    #[test]
+    fn init_preset_unknown_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("insilo.toml");
+        let result = init(Some(out.clone()), false, Some("unknown-agent"));
+        assert_ne!(result, 0);
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn all_presets_produce_valid_config() {
+        for name in &["claude", "opencode", "aider"] {
+            let content = preset_config(name).unwrap();
+            let _cfg: crate::config::Config = toml::from_str(content)
+                .unwrap_or_else(|e| panic!("preset {name} is invalid TOML: {e}"));
+        }
     }
 }

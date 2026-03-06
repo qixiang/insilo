@@ -234,6 +234,10 @@ pub struct InitArgs {
     /// Overwrite if the file already exists
     #[arg(long)]
     pub force: bool,
+
+    /// Use a preset config tailored for a specific agent (claude, opencode, aider)
+    #[arg(long, value_name = "AGENT")]
+    pub preset: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -683,6 +687,7 @@ mod tests {
             Command::Init(args) => {
                 assert!(args.output.is_none());
                 assert!(!args.force);
+                assert!(args.preset.is_none());
             }
             _ => panic!("expected Init"),
         }
@@ -695,6 +700,17 @@ mod tests {
             Command::Init(args) => {
                 assert_eq!(args.output.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
                 assert!(args.force);
+            }
+            _ => panic!("expected Init"),
+        }
+    }
+
+    #[test]
+    fn parse_init_with_preset() {
+        let cli = Cli::parse_from(["insilo", "init", "--preset", "claude"]);
+        match cli.command {
+            Command::Init(args) => {
+                assert_eq!(args.preset.as_deref(), Some("claude"));
             }
             _ => panic!("expected Init"),
         }
