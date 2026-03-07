@@ -112,7 +112,8 @@ pub struct DoctorArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct RunArgs {
-    /// Config file path (default: insilo.toml in current directory)
+    /// Config file path.  Default: walks up from cwd to find insilo.toml,
+    /// or uses INSILO_CONFIG env var, or falls back to built-in defaults.
     #[arg(short, long, value_name = "FILE")]
     pub config: Option<std::path::PathBuf>,
 

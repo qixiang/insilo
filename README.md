@@ -314,6 +314,16 @@ goes through the gate for approval:
 
 ## Environment Variables
 
+**Host-side (read by insilo itself):**
+
+| Variable | Purpose |
+|---|---|
+| `INSILO_CONFIG` | Config file path (used when no `--config` flag and no `insilo.toml` found by walking up) |
+| `INSILO_LOG` | Tracing log level (e.g. `debug`, `info`, `insilo=trace`) |
+| `NO_COLOR` | Disable colored output across all commands |
+
+**Sandbox-side (set for the child process):**
+
 | Variable | Value | Purpose |
 |---|---|---|
 | `HTTP_PROXY` / `http_proxy` | `http://127.0.0.1:<port>` | Route HTTP through proxy |
@@ -322,8 +332,6 @@ goes through the gate for approval:
 | `NODE_EXTRA_CA_CERTS` | same | Node.js CA trust |
 | `REQUESTS_CA_BUNDLE` | same | Python requests CA trust |
 | `<NAME>` | `sk-placeholder-<NAME>` | One per `[secrets]` entry |
-
-Set `NO_COLOR=1` to disable colored output across all commands.
 
 ---
 

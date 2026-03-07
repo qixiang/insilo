@@ -286,9 +286,18 @@ impl std::fmt::Display for ConfigSource {
 
 /// Walk up from the current directory looking for `insilo.toml`.
 ///
+/// Checks `INSILO_CONFIG` env var first, then walks up directories.
 /// Returns the first path found, or `None` if no config file exists
 /// in any ancestor directory.
 pub fn find_config() -> Option<PathBuf> {
+    // Check INSILO_CONFIG env var first.
+    if let Ok(env_path) = std::env::var("INSILO_CONFIG") {
+        let p = PathBuf::from(&env_path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
     let mut dir = std::env::current_dir().ok()?;
     loop {
         let candidate = dir.join("insilo.toml");
@@ -651,6 +660,24 @@ mod tests {
         std::env::set_current_dir(&subdir).unwrap();
         let found = find_config();
         std::env::set_current_dir(orig).unwrap();
+
+        assert_eq!(found, Some(cfg));
+    }
+
+    #[test]
+    fn find_config_via_env_var() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("custom.toml");
+        std::fs::write(&cfg, "[sandbox]\nworkspace = \".\"\n").unwrap();
+
+        // Set INSILO_CONFIG to the custom path, then find_config should return it.
+        let orig = std::env::var("INSILO_CONFIG").ok();
+        std::env::set_var("INSILO_CONFIG", &cfg);
+        let found = find_config();
+        match orig {
+            Some(v) => std::env::set_var("INSILO_CONFIG", v),
+            None => std::env::remove_var("INSILO_CONFIG"),
+        }
 
         assert_eq!(found, Some(cfg));
     }
