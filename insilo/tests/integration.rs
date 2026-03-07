@@ -577,3 +577,37 @@ fn run_dry_run_masks_multiple_secrets() {
     assert!(stdout.contains("KEY1"));
     assert!(stdout.contains("KEY2"));
 }
+
+// ── --vm flag ──────────────────────────────────────────────────────────────
+
+#[test]
+fn run_dry_run_with_vm_flag() {
+    let output = Command::new(insilo_bin())
+        .args([
+            "run",
+            "--dry-run",
+            "--vm",
+            "--vm-cpus",
+            "4",
+            "--vm-ram",
+            "1024",
+            "--",
+            "echo",
+        ])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("vm = true"),
+        "dry-run should show vm = true"
+    );
+    assert!(
+        stdout.contains("vm_vcpus = 4"),
+        "dry-run should show vm_vcpus = 4"
+    );
+    assert!(
+        stdout.contains("vm_ram_mib = 1024"),
+        "dry-run should show vm_ram_mib = 1024"
+    );
+}

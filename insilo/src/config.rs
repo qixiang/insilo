@@ -159,6 +159,30 @@ pub struct SecuritySection {
     pub network_namespace: bool,
     #[serde(default = "default_drop_capabilities")]
     pub drop_capabilities: Vec<String>,
+    /// Enable libkrun microVM isolation.
+    ///
+    /// When `true`, the sandboxed command runs inside a hardware-virtualised
+    /// microVM using KVM.  This provides stronger isolation than namespaces
+    /// (separate kernel, separate address space).
+    ///
+    /// Requires `/dev/kvm` access and insilo compiled with `--features vm`.
+    /// When both `vm` and `network_namespace` are set, the VMM process is
+    /// additionally placed in a network namespace for defence-in-depth.
+    #[serde(default)]
+    pub vm: bool,
+    /// Number of virtual CPUs for the microVM (1–16, default 2).
+    #[serde(default = "default_vm_vcpus")]
+    pub vm_vcpus: u32,
+    /// RAM in MiB for the microVM (default 512).
+    #[serde(default = "default_vm_ram_mib")]
+    pub vm_ram_mib: u32,
+}
+
+fn default_vm_vcpus() -> u32 {
+    2
+}
+fn default_vm_ram_mib() -> u32 {
+    512
 }
 
 impl Default for SecuritySection {
@@ -172,6 +196,9 @@ impl Default for SecuritySection {
                 "CAP_SYS_ADMIN".to_string(),
                 "CAP_MKNOD".to_string(),
             ],
+            vm: false,
+            vm_vcpus: 2,
+            vm_ram_mib: 512,
         }
     }
 }

@@ -117,6 +117,7 @@ pub fn collect_checks(config_path: Option<&PathBuf>) -> Vec<Check> {
     checks.push(check_cap_net_admin());
     checks.push(check_nftables());
     checks.push(check_gate_binary());
+    checks.push(check_kvm());
 
     if let Some(path) = config_path {
         checks.push(check_workspace(path));
@@ -271,6 +272,32 @@ fn check_gate_binary() -> Check {
     }
 }
 
+fn check_kvm() -> Check {
+    let kvm = Path::new("/dev/kvm");
+    if !kvm.exists() {
+        return Check::warn(
+            "KVM",
+            "not available",
+            "install KVM for microVM mode (modprobe kvm_intel or kvm_amd)",
+        );
+    }
+    match std::fs::File::open(kvm) {
+        Ok(_) => {
+            let compiled = if cfg!(feature = "vm") {
+                "vm feature enabled"
+            } else {
+                "rebuild with --features vm to enable"
+            };
+            Check::ok("KVM", "/dev/kvm accessible", compiled)
+        }
+        Err(_) => Check::warn(
+            "KVM",
+            "/dev/kvm not accessible",
+            "add user to kvm group: sudo usermod -aG kvm $USER",
+        ),
+    }
+}
+
 fn check_workspace(config_path: &Path) -> Check {
     match crate::config::Config::load(Some(&config_path.to_path_buf())) {
         Err(e) => Check::error("workspace", "config error", e.to_string()),
@@ -416,14 +443,20 @@ mod tests {
     }
 
     #[test]
-    fn collect_checks_no_config_has_six_checks() {
+    fn collect_checks_no_config_has_seven_checks() {
         let checks = collect_checks(None);
-        assert_eq!(checks.len(), 6);
+        assert_eq!(checks.len(), 7);
     }
 
     #[test]
-    fn collect_checks_with_nonexistent_config_has_seven_checks() {
+    fn collect_checks_with_nonexistent_config_has_eight_checks() {
         let checks = collect_checks(Some(&PathBuf::from("/nonexistent/insilo.toml")));
-        assert_eq!(checks.len(), 7);
+        assert_eq!(checks.len(), 8);
+    }
+
+    #[test]
+    fn kvm_check_does_not_panic() {
+        let c = check_kvm();
+        assert!(c.status == Status::Ok || c.status == Status::Warning);
     }
 }

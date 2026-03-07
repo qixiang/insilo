@@ -2,14 +2,19 @@
 name = "insilo-sandbox"
 version = "0.1.0"
 edition = "2021"
-description = "Landlock + seccomp + namespace isolation for insilo"
+description = "Landlock + seccomp + namespace + microVM isolation for insilo"
 license = "Apache-2.0"
+
+[features]
+default = []
+vm = ["krun-sys"]
 
 [dependencies]
 thiserror.workspace = true
 tracing.workspace   = true
 tempfile.workspace  = true
 libc                = "0.2"
+krun-sys            = { version = "1.10", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock.workspace    = true

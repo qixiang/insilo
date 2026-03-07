@@ -7,6 +7,10 @@ license = "Apache-2.0"
 keywords = ["sandbox", "security", "ai-agent", "landlock", "seccomp"]
 categories = ["command-line-utilities", "os::linux-apis"]
 
+[features]
+default = []
+vm = ["insilo-sandbox/vm"]
+
 [[bin]]
 name = "insilo"
 path = "src/main.rs"

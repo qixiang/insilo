@@ -169,6 +169,19 @@ pub struct RunArgs {
     #[arg(long)]
     pub no_landlock: bool,
 
+    /// Run the sandboxed command inside a libkrun microVM (requires KVM
+    /// and insilo compiled with --features vm).
+    #[arg(long)]
+    pub vm: bool,
+
+    /// Number of virtual CPUs for the microVM (default: 2, max: 16)
+    #[arg(long, value_name = "N", default_value = None)]
+    pub vm_cpus: Option<u32>,
+
+    /// RAM in MiB for the microVM (default: 512)
+    #[arg(long, value_name = "MIB", default_value = None)]
+    pub vm_ram: Option<u32>,
+
     /// Name this session (shown in banner and session summary)
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
@@ -680,6 +693,29 @@ mod tests {
             Command::Run(args) => {
                 assert!(!args.no_seccomp);
                 assert!(args.no_landlock);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_vm_flags() {
+        let cli = Cli::parse_from([
+            "insilo",
+            "run",
+            "--vm",
+            "--vm-cpus",
+            "4",
+            "--vm-ram",
+            "1024",
+            "--",
+            "echo",
+        ]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.vm);
+                assert_eq!(args.vm_cpus, Some(4));
+                assert_eq!(args.vm_ram, Some(1024));
             }
             _ => panic!("expected Run"),
         }

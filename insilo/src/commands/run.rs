@@ -22,6 +22,7 @@ use insilo_sandbox::{
     },
     netns::NetnsSetup,
     seccomp::{apply as seccomp_apply, SeccompConfig, SeccompProfile},
+    vm::{enter_vm, VmConfig},
 };
 use tempfile::NamedTempFile;
 use tracing::{info, warn};
@@ -393,6 +394,15 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     if args.no_seccomp {
         cfg.security.seccomp = false;
     }
+    if args.vm {
+        cfg.security.vm = true;
+    }
+    if let Some(cpus) = args.vm_cpus {
+        cfg.security.vm_vcpus = cpus;
+    }
+    if let Some(ram) = args.vm_ram {
+        cfg.security.vm_ram_mib = ram;
+    }
     // Load --env-file before --secret so --secret can override individual keys.
     if let Some(env_path) = &args.env_file {
         let content = std::fs::read_to_string(env_path)
@@ -519,12 +529,13 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             .with_blocked_hosts(cfg.network.blocked_hosts.clone());
 
     let namespace_enabled = cfg.security.network_namespace;
+    let vm_enabled = cfg.security.vm;
 
     // Bind proxy (TCP) and DNS (UDP) sockets before fork.
-    // Network namespace: bind on 0.0.0.0 so the proxy is reachable from the child
-    // namespace via the veth host IP (10.9.0.1).
+    // Network namespace / microVM: bind on 0.0.0.0 so the proxy is reachable from the child
+    // namespace / VM via the veth host IP (10.9.0.1).
     // Default mode: bind on loopback only.
-    let bind_host = if namespace_enabled {
+    let bind_host = if namespace_enabled || vm_enabled {
         "0.0.0.0"
     } else {
         "127.0.0.1"
@@ -545,8 +556,8 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let dns_port = dns_std.local_addr()?.port();
 
     // Proxy URL exposed to the child.
-    let proxy_url = if namespace_enabled {
-        // Child reaches proxy via veth host IP after namespace is set up.
+    let proxy_url = if namespace_enabled || vm_enabled {
+        // Child reaches proxy via veth host IP after namespace / VM setup.
         format!("http://10.9.0.1:{proxy_port}")
     } else {
         format!("http://127.0.0.1:{proxy_port}")
@@ -685,7 +696,29 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
 
     let session_start = std::time::Instant::now();
 
-    let exit_code = if namespace_enabled {
+    let exit_code = if vm_enabled {
+        run_with_vm(
+            cmd,
+            &cfg,
+            namespace_enabled,
+            seccomp_enabled,
+            landlock_enabled,
+            workspace,
+            proxy_port,
+            dns_port,
+            proxy_std,
+            dns_std,
+            classifier,
+            vault,
+            ca.clone(),
+            extra_ro_paths,
+            extra_rw_resolved,
+            ca_file,
+            zone2_limiter,
+            timeout_duration,
+            args.pid_file.as_deref(),
+        )
+    } else if namespace_enabled {
         run_with_namespace(
             cmd,
             seccomp_enabled,
@@ -1075,9 +1108,17 @@ fn print_startup_banner(
     } else {
         off.as_str()
     };
+    let vm_str = if cfg.security.vm {
+        format!(
+            "    vm  {} ({}cpu/{}M)",
+            on, cfg.security.vm_vcpus, cfg.security.vm_ram_mib
+        )
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         err,
-        "  namespace  {ns_str}    seccomp  {sc_str}    landlock  {ll_str}{timeout_str}"
+        "  namespace  {ns_str}    seccomp  {sc_str}    landlock  {ll_str}{vm_str}{timeout_str}"
     );
 
     // Gate.
@@ -1474,6 +1515,268 @@ fn run_with_namespace(
     }
 }
 
+// ── MicroVM: libkrun ─────────────────────────────────────────────────
+//
+// Fork the process.  The child configures a libkrun VM context and calls
+// krun_start_enter(), which replaces the process with the VMM.  The parent
+// runs the proxy and DNS filter as usual.
+//
+// When `namespace_enabled` is also true, the child enters a network namespace
+// before entering the VM, providing defence-in-depth: the VMM process itself
+// is network-isolated, and nftables DNAT forces all traffic through the proxy.
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_vm(
+    cmd: std::process::Command,
+    cfg: &crate::config::Config,
+    namespace_enabled: bool,
+    seccomp_enabled: bool,
+    landlock_enabled: bool,
+    workspace: std::path::PathBuf,
+    proxy_port: u16,
+    dns_port: u16,
+    proxy_std: std::net::TcpListener,
+    dns_std: std::net::UdpSocket,
+    classifier: ZoneClassifier,
+    vault: Arc<SecretVault>,
+    ca: Arc<CaConfig>,
+    extra_ro_paths: Vec<PathBuf>,
+    extra_rw_paths: Vec<PathBuf>,
+    ca_file: NamedTempFile,
+    zone2_limiter: Option<Arc<Zone2Limiter>>,
+    timeout: Option<std::time::Duration>,
+    pid_file: Option<&std::path::Path>,
+) -> anyhow::Result<i32> {
+    use nix::unistd::{fork, ForkResult};
+
+    // Optional network namespace setup for defence-in-depth.
+    let ns = if namespace_enabled {
+        Some(NetnsSetup::new(proxy_port, dns_port))
+    } else {
+        None
+    };
+
+    let child_rdy = SyncPipe::new()?;
+    let parent_rdy = SyncPipe::new()?;
+
+    // Build the VM environment from the Command's env settings.
+    // We extract what was set on the Command and pass it to the VM config.
+    let vm_env: Vec<(String, String)> = collect_cmd_env(&cmd);
+
+    // SAFETY: fork() is safe here — we are single-threaded (tokio not yet started).
+    let fork_result = unsafe { fork() }.map_err(|e| anyhow::anyhow!("fork failed: {e}"))?;
+
+    match fork_result {
+        // ── Child: becomes the VM ────────────────────────────────────────
+        ForkResult::Child => {
+            drop(child_rdy.child_read);
+            drop(parent_rdy.parent_write);
+
+            // Optional: enter network namespace for defence-in-depth.
+            if ns.is_some() {
+                drop_all_capabilities();
+
+                if let Err(e) = enter_user_net_ns() {
+                    eprintln!("insilo: enter_user_net_ns (VM): {e}");
+                    std::process::exit(1);
+                }
+            }
+
+            // Signal parent that unshare (if any) is done.
+            if let Err(e) = sync_signal(&child_rdy.parent_write) {
+                eprintln!("insilo: child ready signal: {e}");
+                std::process::exit(1);
+            }
+            drop(child_rdy.parent_write);
+
+            // Wait for parent to finish setup.
+            if let Err(e) = sync_wait(&parent_rdy.child_read) {
+                eprintln!("insilo: parent ready wait: {e}");
+                std::process::exit(1);
+            }
+            drop(parent_rdy.child_read);
+
+            // If namespace mode, configure child-side networking.
+            if let Some(ref ns_setup) = ns {
+                if let Err(e) = ns_setup.setup_child_side() {
+                    eprintln!("insilo: setup_child_side (VM): {e}");
+                    std::process::exit(1);
+                }
+            }
+
+            // Build VM config.
+            let program = cmd.get_program().to_string_lossy().to_string();
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+
+            let vm_cfg = VmConfig {
+                root_path: std::path::PathBuf::from("/"),
+                workspace: workspace.clone(),
+                vcpus: cfg.security.vm_vcpus,
+                ram_mib: cfg.security.vm_ram_mib,
+                exec_path: program,
+                args,
+                env: vm_env,
+                workdir: workspace.to_string_lossy().to_string(),
+            };
+
+            // Apply Landlock before entering VM (restricts what the VMM can expose
+            // via virtiofs — defence-in-depth).
+            if landlock_enabled {
+                let mut ll_cfg = LandlockConfig::new(&workspace);
+                ll_cfg.read_only_paths.extend(extra_ro_paths);
+                ll_cfg.rw_paths.extend(extra_rw_paths);
+                if let Err(e) = landlock_apply(&ll_cfg) {
+                    eprintln!("insilo: landlock (VM): {e}");
+                    std::process::exit(1);
+                }
+            }
+
+            // Apply seccomp before entering VM.
+            if seccomp_enabled {
+                let sc_cfg = SeccompConfig {
+                    profile: SeccompProfile::Strict,
+                };
+                if let Err(e) = seccomp_apply(&sc_cfg) {
+                    eprintln!("insilo: seccomp (VM): {e}");
+                    std::process::exit(1);
+                }
+            }
+
+            // Enter the VM — this replaces the process and never returns.
+            match enter_vm(&vm_cfg) {
+                Ok(infallible) => match infallible {},
+                Err(e) => {
+                    eprintln!("insilo: VM failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        // ── Parent: proxy + DNS + wait ───────────────────────────────────
+        ForkResult::Parent {
+            child: child_pid_nix,
+        } => {
+            let child_pid = child_pid_nix.as_raw() as u32;
+
+            if let Some(pf) = pid_file {
+                if let Err(e) = std::fs::write(pf, child_pid.to_string()) {
+                    warn!("failed to write PID file {:?}: {e}", pf);
+                }
+            }
+
+            drop(child_rdy.parent_write);
+            drop(parent_rdy.child_read);
+
+            // Wait for child to signal unshare done.
+            sync_wait(&child_rdy.child_read)
+                .map_err(|e| anyhow::anyhow!("child ready wait: {e}"))?;
+            drop(child_rdy.child_read);
+
+            // If namespace mode, set up veth + uid/gid maps.
+            if let Some(ref ns_setup) = ns {
+                if let Err(e) = write_uid_gid_maps(child_pid) {
+                    warn!("uid/gid map write failed (VM): {e}");
+                }
+                if let Err(e) = ns_setup.setup_parent_side(child_pid) {
+                    warn!("veth setup failed (VM): {e}");
+                }
+            }
+
+            // Signal child to proceed.
+            sync_signal(&parent_rdy.parent_write)
+                .map_err(|e| anyhow::anyhow!("parent ready signal: {e}"))?;
+            drop(parent_rdy.parent_write);
+
+            // Start tokio and serve proxy + DNS.
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+
+            let access_log = AccessLog::open(&workspace.join("insilo-proxy.jsonl"))
+                .map_err(|e| warn!("proxy access log open failed: {e}"))
+                .ok();
+
+            let exit_code = rt.block_on(async move {
+                let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
+                let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
+
+                serve_on_listener(
+                    proxy_listener,
+                    classifier.clone(),
+                    vault,
+                    ca,
+                    access_log,
+                    zone2_limiter.clone(),
+                );
+                serve_on_socket(dns_socket, DnsFilter::new(classifier));
+
+                let wait_handle = tokio::task::spawn_blocking(move || {
+                    nix::sys::wait::waitpid(child_pid_nix, None)
+                });
+
+                let wait_status_to_code = |status| -> i32 {
+                    match status {
+                        nix::sys::wait::WaitStatus::Exited(_, code) => code,
+                        nix::sys::wait::WaitStatus::Signaled(_, sig, _) => {
+                            warn!(signal = ?sig, "VM child killed by signal");
+                            1
+                        }
+                        other => {
+                            warn!(status = ?other, "unexpected VM child wait status");
+                            1
+                        }
+                    }
+                };
+
+                if let Some(dur) = timeout {
+                    tokio::select! {
+                        result = wait_handle => {
+                            let status = result??;
+                            Ok::<i32, anyhow::Error>(wait_status_to_code(status))
+                        }
+                        _ = tokio::time::sleep(dur) => {
+                            eprintln!("insilo: --timeout reached, terminating VM");
+                            kill_child_graceful(child_pid);
+                            Ok(124)
+                        }
+                    }
+                } else {
+                    let status = wait_handle.await??;
+                    Ok(wait_status_to_code(status))
+                }
+            })?;
+
+            // Clean up namespace resources if used.
+            if let Some(ref ns_setup) = ns {
+                ns_setup.teardown_parent_side();
+            }
+
+            drop(ca_file);
+            Ok(exit_code)
+        }
+    }
+}
+
+/// Extract environment variables that were set on a `Command` via `.env()`.
+///
+/// Uses the `get_envs()` API to read the key-value pairs that were explicitly
+/// configured (not inherited from the parent process).
+fn collect_cmd_env(cmd: &std::process::Command) -> Vec<(String, String)> {
+    cmd.get_envs()
+        .filter_map(|(k, v)| {
+            v.map(|val| {
+                (
+                    k.to_string_lossy().to_string(),
+                    val.to_string_lossy().to_string(),
+                )
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1658,6 +1961,7 @@ mod tests {
                 seccomp,
                 network_namespace: namespace,
                 drop_capabilities: vec![],
+                ..Default::default()
             },
             gate: GateSection {
                 enabled: gate,
@@ -1726,6 +2030,7 @@ mod tests {
                 seccomp: true,
                 network_namespace: true,
                 drop_capabilities: vec![],
+                ..Default::default()
             },
             gate: GateSection {
                 enabled: true,
@@ -2048,6 +2353,9 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            vm: false,
+            vm_cpus: None,
+            vm_ram: None,
             gate: false,
             name: None,
             quiet: false,
@@ -2083,6 +2391,9 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            vm: false,
+            vm_cpus: None,
+            vm_ram: None,
             gate: false,
             name: None,
             quiet: false,
@@ -2118,6 +2429,9 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            vm: false,
+            vm_cpus: None,
+            vm_ram: None,
             gate: false,
             name: None,
             quiet: false,
@@ -2155,6 +2469,9 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            vm: false,
+            vm_cpus: None,
+            vm_ram: None,
             gate: false,
             name: None,
             quiet: false,
@@ -2196,6 +2513,9 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            vm: false,
+            vm_cpus: None,
+            vm_ram: None,
             gate: false,
             name: None,
             quiet: false,
@@ -2232,6 +2552,9 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            vm: false,
+            vm_cpus: None,
+            vm_ram: None,
             gate: false,
             name: None,
             quiet: false,

@@ -8,4 +8,6 @@ pub enum SandboxError {
     Seccomp(String),
     #[error("namespace: {0}")]
     Namespace(String),
+    #[error("vm: {0}")]
+    Vm(String),
 }

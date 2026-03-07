@@ -189,6 +189,12 @@ fn explain(path: Option<&PathBuf>) -> i32 {
             "disabled (proxy bypass possible)"
         }
     );
+    if cfg.security.vm {
+        println!(
+            "  MicroVM: enabled ({}vCPU, {}MiB RAM — hardware isolation via KVM)",
+            cfg.security.vm_vcpus, cfg.security.vm_ram_mib
+        );
+    }
     if !cfg.security.drop_capabilities.is_empty() {
         println!(
             "  Dropped capabilities: {}",
@@ -598,11 +604,38 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
 
     // ── security ──────────────────────────────────────────────────────────────
 
-    if !cfg.security.seccomp && !cfg.security.network_namespace {
+    if !cfg.security.seccomp && !cfg.security.network_namespace && !cfg.security.vm {
         issues.push(Issue {
             severity: Severity::Warning,
-            message: "security.seccomp and security.network_namespace are both disabled — no kernel-level isolation is active".into(),
+            message: "security.seccomp, security.network_namespace, and security.vm are all disabled — no kernel-level isolation is active".into(),
         });
+    }
+
+    if cfg.security.vm {
+        if cfg.security.vm_vcpus == 0 || cfg.security.vm_vcpus > 16 {
+            issues.push(Issue {
+                severity: Severity::Error,
+                message: format!(
+                    "security.vm_vcpus = {} is out of range (must be 1–16)",
+                    cfg.security.vm_vcpus
+                ),
+            });
+        }
+        if cfg.security.vm_ram_mib < 64 {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "security.vm_ram_mib = {} is very low (minimum recommended: 256)",
+                    cfg.security.vm_ram_mib
+                ),
+            });
+        }
+        if !cfg!(feature = "vm") {
+            issues.push(Issue {
+                severity: Severity::Error,
+                message: "security.vm = true but insilo was compiled without --features vm".into(),
+            });
+        }
     }
 
     let mut seen_caps: Vec<&str> = Vec::new();
@@ -711,6 +744,7 @@ mod tests {
                 seccomp: true,
                 network_namespace: false,
                 drop_capabilities: vec![],
+                ..Default::default()
             },
             gate: GateSection {
                 enabled: false,
