@@ -362,6 +362,33 @@ fn doctor_json_output() {
     assert!(parsed["ok"].is_boolean());
 }
 
+#[test]
+fn doctor_with_config_shows_config_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\n[secrets]\n[security]\nseccomp = true\n[gate]\nenabled = false\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["doctor", "--json", "--config"])
+        .arg(&cfg)
+        .output()
+        .expect("failed to run insilo");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("doctor --json should produce valid JSON");
+    let checks = parsed["checks"].as_array().unwrap();
+    assert!(
+        checks.iter().any(|c| c["name"] == "config"),
+        "expected a 'config' check in doctor output"
+    );
+}
+
 // ── insilo clean --dry-run ────────────────────────────────────────────────────
 
 #[test]

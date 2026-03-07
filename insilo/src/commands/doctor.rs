@@ -158,11 +158,11 @@ pub fn collect_checks(config_path: Option<&PathBuf>) -> Vec<Check> {
     checks.push(check_user_namespaces());
     checks.push(check_kvm());
 
-    // Check workspace from explicit config, auto-discovered config, or INSILO_CONFIG.
-    if let Some(path) = config_path {
+    // Check workspace and config validity from explicit config, auto-discovered config, or INSILO_CONFIG.
+    let effective_config_path = config_path.cloned().or_else(crate::config::find_config);
+    if let Some(ref path) = effective_config_path {
         checks.push(check_workspace(path));
-    } else if let Some(found) = crate::config::find_config() {
-        checks.push(check_workspace(&found));
+        checks.extend(check_config_issues(path));
     }
 
     checks
@@ -402,6 +402,56 @@ fn check_workspace(config_path: &Path) -> Check {
     }
 }
 
+/// Run config validation (same checks as `insilo config validate`) and surface
+/// any issues as doctor checks.
+fn check_config_issues(config_path: &Path) -> Vec<Check> {
+    let cfg = match crate::config::Config::load(Some(&config_path.to_path_buf())) {
+        Ok(c) => c,
+        Err(_) => return vec![], // workspace check already reports load errors
+    };
+
+    let issues = super::config::collect_issues(&cfg);
+    let errors = issues
+        .iter()
+        .filter(|i| i.severity == super::config::Severity::Error)
+        .count();
+    let warnings = issues
+        .iter()
+        .filter(|i| i.severity == super::config::Severity::Warning)
+        .count();
+
+    if issues.is_empty() {
+        return vec![Check::ok(
+            "config",
+            "valid",
+            format!("{}", config_path.display()),
+        )];
+    }
+
+    let mut checks = Vec::new();
+    let summary = format!(
+        "{} error{}, {} warning{}",
+        errors,
+        if errors == 1 { "" } else { "s" },
+        warnings,
+        if warnings == 1 { "" } else { "s" },
+    );
+    if errors > 0 {
+        checks.push(Check::error(
+            "config",
+            &summary,
+            "run 'insilo config validate' for details",
+        ));
+    } else {
+        checks.push(Check::warn(
+            "config",
+            &summary,
+            "run 'insilo config validate' for details",
+        ));
+    }
+    checks
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
@@ -529,9 +579,32 @@ mod tests {
     }
 
     #[test]
-    fn collect_checks_with_config_has_nine_checks() {
+    fn collect_checks_with_nonexistent_config_has_nine_checks() {
+        // Nonexistent config: workspace check emits 1 check, config load fails so no config check.
         let checks = collect_checks(Some(&PathBuf::from("/nonexistent/insilo.toml")));
-        assert_eq!(checks.len(), 9);
+        assert_eq!(checks.len(), 9); // 8 system + 1 workspace
+    }
+
+    #[test]
+    fn collect_checks_with_valid_config_includes_config_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "[sandbox]\nworkspace = {:?}\n[network]\n[secrets]\n[security]\nseccomp = true\n[gate]\nenabled = false\n",
+                tmp.path()
+            ),
+        )
+        .unwrap();
+        let checks = collect_checks(Some(&cfg_path));
+        // Should include a "config" check.
+        assert!(
+            checks.iter().any(|c| c.name == "config"),
+            "expected a 'config' check"
+        );
+        // 8 system + 1 workspace + 1 config = 10
+        assert_eq!(checks.len(), 10);
     }
 
     #[test]
