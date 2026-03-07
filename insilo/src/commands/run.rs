@@ -986,7 +986,12 @@ fn print_startup_banner(
             crate::config::ConfigSource::Discovered(p) => {
                 let _ = writeln!(err, "  {dim}config {}{rst}", p.display());
             }
-            crate::config::ConfigSource::Defaults => {}
+            crate::config::ConfigSource::Defaults => {
+                let _ = writeln!(
+                    err,
+                    "  {dim}config (defaults — run 'insilo init' to create insilo.toml){rst}"
+                );
+            }
         }
     }
 

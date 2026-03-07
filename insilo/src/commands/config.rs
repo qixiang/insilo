@@ -275,8 +275,12 @@ fn explain(path: Option<&PathBuf>) -> i32 {
 }
 
 fn show(path: Option<&PathBuf>) -> i32 {
-    match Config::load(path) {
-        Ok(cfg) => {
+    match Config::load_with_source(path) {
+        Ok((cfg, source)) => {
+            match &source {
+                ConfigSource::Defaults => eprintln!("# source: built-in defaults"),
+                _ => eprintln!("# source: {source}"),
+            }
             print!("{}", cfg.to_toml());
             0
         }

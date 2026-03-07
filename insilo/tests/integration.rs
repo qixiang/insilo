@@ -293,6 +293,51 @@ fn completions_zsh() {
     assert!(output.status.success());
 }
 
+// ── INSILO_CONFIG env var ──────────────────────────────────────────────────────
+
+#[test]
+fn insilo_config_env_var() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("custom.toml");
+    std::fs::write(
+        &cfg,
+        "[sandbox]\nworkspace = \"/tmp/env-test\"\n\
+         [network]\nallow_hosts = [\"env.example.com\"]\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["config", "show"])
+        .env("INSILO_CONFIG", &cfg)
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("env.example.com"),
+        "config show should use INSILO_CONFIG, got: {stdout}"
+    );
+}
+
+// ── config show source ──────────────────────────────────────────────────────
+
+#[test]
+fn config_show_displays_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(&cfg, "[sandbox]\nworkspace = \".\"\n").unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["config", "show", "--config"])
+        .arg(&cfg)
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("source:"),
+        "config show should print source on stderr, got: {stderr}"
+    );
+}
+
 // ── NO_COLOR support ────────────────────────────────────────────────────────
 
 #[test]
