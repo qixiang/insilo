@@ -1229,16 +1229,16 @@ fn config_validate_json_with_warnings() {
         serde_json::from_str(&stdout).expect("validate --json should produce valid JSON");
     // ok should be true (warnings don't cause failure).
     assert_eq!(parsed["ok"], true, "warnings should not cause ok=false");
-    assert!(parsed["warnings"].as_u64().unwrap() > 0, "expected at least one warning");
+    assert!(
+        parsed["warnings"].as_u64().unwrap() > 0,
+        "expected at least one warning"
+    );
     // Should include a warning about inherit_env looking like a secret.
     let issues = parsed["issues"].as_array().unwrap();
     assert!(
         issues.iter().any(|i| {
             i["severity"] == "warning"
-                && i["message"]
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("inherit_env")
+                && i["message"].as_str().unwrap_or("").contains("inherit_env")
         }),
         "expected inherit_env warning in issues"
     );
@@ -1273,9 +1273,10 @@ fn config_validate_duplicate_hosts() {
         "expected duplicate allow_hosts warning"
     );
     assert!(
-        issues
-            .iter()
-            .any(|i| i["message"].as_str().unwrap_or("").contains("blocked_hosts")),
+        issues.iter().any(|i| i["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("blocked_hosts")),
         "expected duplicate blocked_hosts warning"
     );
 }
