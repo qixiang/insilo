@@ -60,7 +60,7 @@ fn print_human(checks: &[Check]) {
         ("", "", "", "", "")
     };
 
-    let _ = writeln!(out, "insilo doctor\n");
+    let _ = writeln!(out, "insilo doctor {dim}({}){rst}\n", env!("INSILO_VERSION"));
     for c in checks {
         let (icon, color_code) = match c.status {
             Status::Ok => ("✓", grn),
