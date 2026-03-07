@@ -117,6 +117,7 @@ pub fn collect_checks(config_path: Option<&PathBuf>) -> Vec<Check> {
     checks.push(check_cap_net_admin());
     checks.push(check_nftables());
     checks.push(check_gate_binary());
+    checks.push(check_user_namespaces());
     checks.push(check_kvm());
 
     // Check workspace from explicit config, auto-discovered config, or INSILO_CONFIG.
@@ -273,6 +274,44 @@ fn check_gate_binary() -> Check {
             "place alongside insilo binary or on PATH to use gate.enabled",
         ),
     }
+}
+
+fn check_user_namespaces() -> Check {
+    // Check kernel.unprivileged_userns_clone (Debian/Ubuntu).
+    let clone_path = Path::new("/proc/sys/kernel/unprivileged_userns_clone");
+    if clone_path.exists() {
+        if let Ok(val) = std::fs::read_to_string(clone_path) {
+            if val.trim() == "0" {
+                return Check::warn(
+                    "user namespaces",
+                    "disabled",
+                    "enable: sysctl kernel.unprivileged_userns_clone=1",
+                );
+            }
+        }
+    }
+
+    // Check user.max_user_namespaces (some distros set this to 0).
+    let max_ns_path = Path::new("/proc/sys/user/max_user_namespaces");
+    if max_ns_path.exists() {
+        if let Ok(val) = std::fs::read_to_string(max_ns_path) {
+            if let Ok(n) = val.trim().parse::<u64>() {
+                if n == 0 {
+                    return Check::warn(
+                        "user namespaces",
+                        "max=0",
+                        "increase: sysctl user.max_user_namespaces=65536",
+                    );
+                }
+            }
+        }
+    }
+
+    Check::ok(
+        "user namespaces",
+        "available",
+        "required for network namespace mode",
+    )
 }
 
 fn check_kvm() -> Check {
@@ -446,20 +485,26 @@ mod tests {
     }
 
     #[test]
-    fn collect_checks_no_config_has_seven_checks() {
+    fn collect_checks_no_config_has_eight_checks() {
         let checks = collect_checks(None);
-        assert_eq!(checks.len(), 7);
+        assert_eq!(checks.len(), 8);
     }
 
     #[test]
-    fn collect_checks_with_nonexistent_config_has_eight_checks() {
+    fn collect_checks_with_config_has_nine_checks() {
         let checks = collect_checks(Some(&PathBuf::from("/nonexistent/insilo.toml")));
-        assert_eq!(checks.len(), 8);
+        assert_eq!(checks.len(), 9);
     }
 
     #[test]
     fn kvm_check_does_not_panic() {
         let c = check_kvm();
+        assert!(c.status == Status::Ok || c.status == Status::Warning);
+    }
+
+    #[test]
+    fn user_namespaces_check_does_not_panic() {
+        let c = check_user_namespaces();
         assert!(c.status == Status::Ok || c.status == Status::Warning);
     }
 }
