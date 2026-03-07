@@ -32,21 +32,9 @@ use tracing::{debug, info, warn};
 /// Locate the `insilo-gate` binary: check the directory of the running executable
 /// first, then fall back to PATH.
 fn find_gate_binary() -> anyhow::Result<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        let candidate = exe.parent().unwrap_or(Path::new("")).join("insilo-gate");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
-        let candidate = PathBuf::from(dir).join("insilo-gate");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    Err(anyhow::anyhow!(
-        "insilo-gate binary not found alongside insilo or on PATH"
-    ))
+    super::doctor::find_gate_binary().ok_or_else(|| {
+        anyhow::anyhow!("insilo-gate binary not found alongside insilo or on PATH")
+    })
 }
 
 /// RAII guard that writes `.mcp.json` to the workspace and removes it on drop.

@@ -454,7 +454,7 @@ fn check_config_issues(config_path: &Path) -> Vec<Check> {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-fn find_on_path(name: &str) -> Option<PathBuf> {
+pub(super) fn find_on_path(name: &str) -> Option<PathBuf> {
     for dir in std::env::var("PATH").unwrap_or_default().split(':') {
         let candidate = PathBuf::from(dir).join(name);
         if candidate.is_file() {
@@ -464,7 +464,7 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_gate_binary() -> Option<PathBuf> {
+pub(super) fn find_gate_binary() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         let candidate = exe.parent().unwrap_or(Path::new("")).join("insilo-gate");
         if candidate.is_file() {

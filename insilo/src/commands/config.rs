@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::{
     cli::ConfigSubcommand,
@@ -816,22 +816,8 @@ fn has_glob_chars(s: &str) -> bool {
     s.contains(['*', '?', '['])
 }
 
-/// Check for `insilo-gate` alongside the current binary and on PATH.
-/// Returns `Some(path)` if found, `None` otherwise.
 fn find_gate_binary() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        let candidate = exe.parent().unwrap_or(Path::new("")).join("insilo-gate");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    for dir in std::env::var("PATH").unwrap_or_default().split(':') {
-        let candidate = PathBuf::from(dir).join("insilo-gate");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    super::doctor::find_gate_binary()
 }
 
 #[cfg(test)]
