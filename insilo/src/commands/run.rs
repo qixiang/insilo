@@ -531,6 +531,34 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     let namespace_enabled = cfg.security.network_namespace;
     let vm_enabled = cfg.security.vm;
 
+    // Pre-flight checks for VM mode.
+    if vm_enabled {
+        if !cfg!(feature = "vm") {
+            anyhow::bail!(
+                "security.vm = true but insilo was compiled without --features vm\n\
+                 rebuild with: cargo build --release --features vm"
+            );
+        }
+        if !std::path::Path::new("/dev/kvm").exists() {
+            anyhow::bail!(
+                "security.vm = true but /dev/kvm is not available\n\
+                 ensure KVM is enabled: modprobe kvm_intel  (or kvm_amd)"
+            );
+        }
+        if std::fs::File::open("/dev/kvm").is_err() {
+            anyhow::bail!(
+                "security.vm = true but /dev/kvm is not accessible\n\
+                 add your user to the kvm group: sudo usermod -aG kvm $USER"
+            );
+        }
+        if cfg.security.vm_vcpus == 0 || cfg.security.vm_vcpus > 16 {
+            anyhow::bail!(
+                "vm_vcpus = {} is out of range (must be 1–16)",
+                cfg.security.vm_vcpus
+            );
+        }
+    }
+
     // Bind proxy (TCP) and DNS (UDP) sockets before fork.
     // Network namespace / microVM: bind on 0.0.0.0 so the proxy is reachable from the child
     // namespace / VM via the veth host IP (10.9.0.1).

@@ -611,3 +611,22 @@ fn run_dry_run_with_vm_flag() {
         "dry-run should show vm_ram_mib = 1024"
     );
 }
+
+#[test]
+fn run_vm_without_feature_shows_error() {
+    // When compiled without --features vm, `insilo run --vm` should fail early
+    // with a clear error message (unless we're on a build with vm enabled).
+    if cfg!(feature = "vm") {
+        return; // skip — feature is enabled, can't test the error path
+    }
+    let output = Command::new(insilo_bin())
+        .args(["run", "--vm", "--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--features vm"),
+        "should mention --features vm in error: {stderr}"
+    );
+}
