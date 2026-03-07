@@ -510,6 +510,36 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         }
         eprintln!();
         print!("{}", display_cfg.to_toml());
+
+        // Show key env vars that would be set on the child.
+        eprintln!();
+        eprintln!("# Environment variables set on child:");
+        eprintln!("#   HTTP_PROXY=http://127.0.0.1:<port>");
+        eprintln!("#   HTTPS_PROXY=http://127.0.0.1:<port>");
+        eprintln!("#   SSL_CERT_FILE=<ephemeral CA cert>");
+        eprintln!("#   NODE_EXTRA_CA_CERTS=<ephemeral CA cert>");
+        if !cfg.secrets.is_empty() {
+            for key in cfg.secrets.keys() {
+                eprintln!("#   {key}=sk-placeholder-{key}");
+            }
+        }
+        if !args.extra_env.is_empty() {
+            for kv in &args.extra_env {
+                eprintln!("#   {kv}");
+            }
+        }
+        let mut inherit_vars: Vec<&str> =
+            cfg.sandbox.inherit_env.iter().map(String::as_str).collect();
+        for v in &args.inherit_env {
+            if !inherit_vars.contains(&v.as_str()) {
+                inherit_vars.push(v);
+            }
+        }
+        for var_name in &inherit_vars {
+            let val = std::env::var(var_name).unwrap_or_else(|_| "(not set)".into());
+            eprintln!("#   {var_name}={val}  (inherited)");
+        }
+
         return Ok(0);
     }
 
