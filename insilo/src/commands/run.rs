@@ -1313,6 +1313,19 @@ fn run_default(
 
         let mut child = child;
         let child_id = child.id();
+
+        // Forward SIGTERM to the child so `kill <parent>` terminates
+        // the sandboxed process gracefully.
+        let sigterm_child = child_id;
+        tokio::spawn(async move {
+            if let Ok(mut sig) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                sig.recv().await;
+                debug!("SIGTERM received, forwarding to child {sigterm_child}");
+                kill_child_graceful(sigterm_child);
+            }
+        });
         let wait_handle = tokio::task::spawn_blocking(move || child.wait());
 
         let exit_status_to_code = |status: std::process::ExitStatus| -> i32 {
@@ -1585,6 +1598,19 @@ fn run_with_namespace(
                 );
                 serve_on_socket(dns_socket, DnsFilter::new(classifier));
 
+                // Forward SIGTERM to the child so `kill <parent>` terminates
+                // the sandboxed process gracefully.
+                let sigterm_child = child_pid;
+                tokio::spawn(async move {
+                    if let Ok(mut sig) =
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    {
+                        sig.recv().await;
+                        debug!("SIGTERM received, forwarding to child {sigterm_child}");
+                        kill_child_graceful(sigterm_child);
+                    }
+                });
+
                 // Wait for the child without blocking the async runtime.
                 let wait_handle = tokio::task::spawn_blocking(move || {
                     nix::sys::wait::waitpid(child_pid_nix, None)
@@ -1815,6 +1841,18 @@ fn run_with_vm(
                     zone2_limiter.clone(),
                 );
                 serve_on_socket(dns_socket, DnsFilter::new(classifier));
+
+                // Forward SIGTERM to the child.
+                let sigterm_child = child_pid;
+                tokio::spawn(async move {
+                    if let Ok(mut sig) =
+                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    {
+                        sig.recv().await;
+                        debug!("SIGTERM received, forwarding to VM child {sigterm_child}");
+                        kill_child_graceful(sigterm_child);
+                    }
+                });
 
                 let wait_handle = tokio::task::spawn_blocking(move || {
                     nix::sys::wait::waitpid(child_pid_nix, None)
