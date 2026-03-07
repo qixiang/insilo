@@ -578,6 +578,22 @@ fn run_dry_run_masks_multiple_secrets() {
     assert!(stdout.contains("KEY2"));
 }
 
+// ── --network-namespace flag ──────────────────────────────────────────────
+
+#[test]
+fn run_dry_run_with_network_namespace_flag() {
+    let output = Command::new(insilo_bin())
+        .args(["run", "--dry-run", "--network-namespace", "--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("network_namespace = true"),
+        "dry-run should show network_namespace = true, got: {stdout}"
+    );
+}
+
 // ── --vm flag ──────────────────────────────────────────────────────────────
 
 #[test]

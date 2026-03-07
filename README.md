@@ -119,6 +119,7 @@ insilo run --config insilo.toml -- opencode  # with a config file
 | `--dry-run` | Show effective config and exit |
 | `--no-seccomp` | Disable seccomp (debugging) |
 | `--no-landlock` | Disable Landlock (debugging) |
+| `--network-namespace` | Force all traffic through proxy via nftables DNAT |
 | `--vm` | Run inside a libkrun microVM (requires `--features vm`) |
 | `--vm-cpus N` | vCPU count for microVM (1–16, default 2) |
 | `--vm-ram MIB` | RAM for microVM in MiB (default 512) |

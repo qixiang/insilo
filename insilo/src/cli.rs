@@ -169,6 +169,11 @@ pub struct RunArgs {
     #[arg(long)]
     pub no_landlock: bool,
 
+    /// Enable network namespace isolation (forces all traffic through proxy
+    /// via nftables DNAT).  Overrides security.network_namespace in config.
+    #[arg(long)]
+    pub network_namespace: bool,
+
     /// Run the sandboxed command inside a libkrun microVM (requires KVM
     /// and insilo compiled with --features vm).
     #[arg(long)]
@@ -716,6 +721,17 @@ mod tests {
                 assert!(args.vm);
                 assert_eq!(args.vm_cpus, Some(4));
                 assert_eq!(args.vm_ram, Some(1024));
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_network_namespace_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--network-namespace", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.network_namespace);
             }
             _ => panic!("expected Run"),
         }

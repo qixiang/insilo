@@ -399,6 +399,9 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     if args.no_seccomp {
         cfg.security.seccomp = false;
     }
+    if args.network_namespace {
+        cfg.security.network_namespace = true;
+    }
     if args.vm {
         cfg.security.vm = true;
     }
@@ -2406,6 +2409,7 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            network_namespace: false,
             vm: false,
             vm_cpus: None,
             vm_ram: None,
@@ -2444,6 +2448,7 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            network_namespace: false,
             vm: false,
             vm_cpus: None,
             vm_ram: None,
@@ -2482,6 +2487,7 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            network_namespace: false,
             vm: false,
             vm_cpus: None,
             vm_ram: None,
@@ -2522,6 +2528,7 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            network_namespace: false,
             vm: false,
             vm_cpus: None,
             vm_ram: None,
@@ -2566,6 +2573,7 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            network_namespace: false,
             vm: false,
             vm_cpus: None,
             vm_ram: None,
@@ -2605,6 +2613,7 @@ mod tests {
             no_zone2: false,
             no_seccomp: false,
             no_landlock: false,
+            network_namespace: false,
             vm: false,
             vm_cpus: None,
             vm_ram: None,
