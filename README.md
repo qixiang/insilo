@@ -209,6 +209,7 @@ built-in defaults are used. See [`examples/`](examples/) for ready-to-use
 configs:
 
 - [`claude-strict.toml`](examples/claude-strict.toml) — Claude Code with gate, path rules, Zone 2 limits
+- [`claude-vm.toml`](examples/claude-vm.toml) — Claude Code with microVM + namespace + gate (maximum isolation)
 - [`minimal.toml`](examples/minimal.toml) — sandbox with no network access
 - [`multi-provider.toml`](examples/multi-provider.toml) — Anthropic + OpenAI + search APIs
 
