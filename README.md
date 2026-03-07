@@ -74,7 +74,7 @@ make ci                  # fmt-check + clippy + test
 ## Testing
 
 ```bash
-cargo test               # full suite (864 tests, ~1s)
+cargo test               # full suite (869 tests, ~1s)
 cargo test -p insilo-proxy # proxy/DNS tests only
 cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 ```
@@ -194,6 +194,7 @@ insilo gate stats --json              # machine-readable stats
 
 ```bash
 insilo doctor                  # check system requirements
+insilo doctor --json           # machine-readable output for CI
 insilo clean                   # remove runtime files (logs, .mcp.json)
 insilo clean --dry-run         # show what would be removed
 insilo completions bash        # generate shell completions
