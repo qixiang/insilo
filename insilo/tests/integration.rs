@@ -752,3 +752,73 @@ fn run_vm_without_feature_shows_error() {
         "should mention --features vm in error: {stderr}"
     );
 }
+
+// ── Signal handling ───────────────────────────────────────────────────────
+
+/// Verify that when the child exits due to a signal, the parent reports
+/// 128 + signal_number (Unix convention).
+#[test]
+fn run_child_killed_by_signal_returns_128_plus_signum() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        "[sandbox]\nworkspace = \".\"\n[security]\nseccomp = false\n",
+    )
+    .unwrap();
+
+    // Run a child that sends itself SIGTERM (signal 15).
+    // Expected exit code: 128 + 15 = 143.
+    let output = Command::new(insilo_bin())
+        .args([
+            "run",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--no-landlock",
+            "--quiet",
+            "--",
+            "sh",
+            "-c",
+            "kill -TERM $$",
+        ])
+        .output()
+        .expect("failed to run insilo");
+
+    // On some systems the shell may handle SIGTERM differently, so also accept
+    // exit code 143 directly from the shell.
+    let code = output.status.code().unwrap_or(-1);
+    assert!(
+        code == 143 || code == 128 + 15,
+        "expected exit code 143 (128 + SIGTERM), got {code}"
+    );
+}
+
+/// Verify that a normal exit code passes through correctly.
+#[test]
+fn run_child_exit_code_passthrough() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        "[sandbox]\nworkspace = \".\"\n[security]\nseccomp = false\n",
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args([
+            "run",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--no-landlock",
+            "--quiet",
+            "--",
+            "sh",
+            "-c",
+            "exit 42",
+        ])
+        .output()
+        .expect("failed to run insilo");
+
+    let code = output.status.code().unwrap_or(-1);
+    assert_eq!(code, 42, "expected exit code 42, got {code}");
+}
