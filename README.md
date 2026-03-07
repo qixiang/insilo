@@ -74,7 +74,7 @@ make ci                  # fmt-check + clippy + test
 ## Testing
 
 ```bash
-cargo test               # full suite (877 tests, ~1s)
+cargo test               # full suite (893 tests, ~1s)
 cargo test -p insilo-proxy # proxy/DNS tests only
 cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 ```
@@ -140,6 +140,7 @@ insilo init --force            # overwrite existing file
 ```bash
 insilo config show             # print effective config
 insilo config validate         # check for errors/warnings
+insilo config validate --json  # machine-readable validation for CI
 insilo config diff             # compare against defaults
 insilo config explain          # human-readable security summary
 insilo config check-host HOST  # show which zone a host maps to

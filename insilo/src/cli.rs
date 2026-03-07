@@ -300,6 +300,10 @@ pub enum ConfigSubcommand {
         /// Config file path
         #[arg(short, long, value_name = "FILE")]
         config: Option<std::path::PathBuf>,
+
+        /// Output validation results as JSON (for CI/scripting)
+        #[arg(long)]
+        json: bool,
     },
     /// Show differences between the effective config and built-in defaults
     Diff {
@@ -920,7 +924,10 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "config", "validate"]);
         match cli.command {
             Command::Config(a) => match a.subcommand {
-                ConfigSubcommand::Validate { config } => assert!(config.is_none()),
+                ConfigSubcommand::Validate { config, json } => {
+                    assert!(config.is_none());
+                    assert!(!json);
+                }
                 other => panic!("expected Validate, got {other:?}"),
             },
             _ => panic!("expected Config"),
@@ -932,8 +939,24 @@ mod tests {
         let cli = Cli::parse_from(["insilo", "config", "validate", "--config", "/tmp/insilo.toml"]);
         match cli.command {
             Command::Config(a) => match a.subcommand {
-                ConfigSubcommand::Validate { config } => {
+                ConfigSubcommand::Validate { config, json } => {
                     assert_eq!(config.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
+                    assert!(!json);
+                }
+                other => panic!("expected Validate, got {other:?}"),
+            },
+            _ => panic!("expected Config"),
+        }
+    }
+
+    #[test]
+    fn parse_config_validate_json() {
+        let cli = Cli::parse_from(["insilo", "config", "validate", "--json"]);
+        match cli.command {
+            Command::Config(a) => match a.subcommand {
+                ConfigSubcommand::Validate { config, json } => {
+                    assert!(config.is_none());
+                    assert!(json);
                 }
                 other => panic!("expected Validate, got {other:?}"),
             },

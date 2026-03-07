@@ -8,7 +8,7 @@ use crate::{
 pub fn config(sub: ConfigSubcommand) -> i32 {
     match sub {
         ConfigSubcommand::Show { config } => show(config.as_ref()),
-        ConfigSubcommand::Validate { config } => validate(config.as_ref()),
+        ConfigSubcommand::Validate { config, json } => validate(config.as_ref(), json),
         ConfigSubcommand::Diff { config } => diff(config.as_ref()),
         ConfigSubcommand::Explain { config } => explain(config.as_ref()),
         ConfigSubcommand::CheckHost { config, hosts } => check_host(config.as_ref(), &hosts),
@@ -358,32 +358,69 @@ pub struct Issue {
     pub message: String,
 }
 
-fn validate(path: Option<&PathBuf>) -> i32 {
+fn validate(path: Option<&PathBuf>, json: bool) -> i32 {
     let (cfg, source) = match Config::load_with_source(path) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("insilo: {e}");
+            if json {
+                let obj = serde_json::json!({
+                    "ok": false,
+                    "errors": 1,
+                    "warnings": 0,
+                    "issues": [{"severity": "error", "message": e.to_string()}],
+                });
+                println!("{}", serde_json::to_string(&obj).unwrap());
+            } else {
+                eprintln!("insilo: {e}");
+            }
             return 1;
         }
     };
 
     let issues = collect_issues(&cfg);
+    let errors = issues
+        .iter()
+        .filter(|i| i.severity == Severity::Error)
+        .count();
+    let warnings = issues
+        .iter()
+        .filter(|i| i.severity == Severity::Warning)
+        .count();
+    let has_error = errors > 0;
 
-    if issues.is_empty() {
+    if json {
+        let items: Vec<serde_json::Value> = issues
+            .iter()
+            .map(|i| {
+                serde_json::json!({
+                    "severity": match i.severity {
+                        Severity::Error => "error",
+                        Severity::Warning => "warning",
+                    },
+                    "message": i.message,
+                })
+            })
+            .collect();
+        let obj = serde_json::json!({
+            "ok": !has_error,
+            "errors": errors,
+            "warnings": warnings,
+            "issues": items,
+        });
+        println!("{}", serde_json::to_string(&obj).unwrap());
+    } else if issues.is_empty() {
         match &source {
             ConfigSource::Defaults => eprintln!("insilo: config OK — no issues found (defaults)"),
             _ => eprintln!("insilo: config OK — no issues found ({})", source),
         }
-        return 0;
-    }
-
-    let has_error = issues.iter().any(|i| i.severity == Severity::Error);
-    for issue in &issues {
-        let tag = match issue.severity {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-        };
-        eprintln!("insilo: {tag}: {}", issue.message);
+    } else {
+        for issue in &issues {
+            let tag = match issue.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            eprintln!("insilo: {tag}: {}", issue.message);
+        }
     }
 
     if has_error {

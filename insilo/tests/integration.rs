@@ -106,6 +106,47 @@ fn config_validate_defaults() {
     assert!(stderr.contains("OK"));
 }
 
+// ── insilo config validate --json ─────────────────────────────────────────────
+
+#[test]
+fn config_validate_json_defaults() {
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("validate --json should produce valid JSON");
+    assert!(parsed["ok"].is_boolean());
+    assert!(parsed["errors"].is_number());
+    assert!(parsed["warnings"].is_number());
+    assert!(parsed["issues"].is_array());
+}
+
+#[test]
+fn config_validate_json_with_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg,
+        "[sandbox]\nworkspace = \".\"\n[sandbox]\ntimeout = \"notaduration\"\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg)
+        .output()
+        .expect("failed to run insilo");
+    // Should fail (parse error: duplicate section) or report error issues.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.is_empty() {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&stdout).expect("validate --json should produce valid JSON");
+        assert!(!parsed["ok"].as_bool().unwrap_or(true));
+    }
+}
+
 // ── insilo config diff ────────────────────────────────────────────────────────
 
 #[test]
