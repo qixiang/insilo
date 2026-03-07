@@ -263,28 +263,73 @@ pub struct GateSection {
     pub allowed_tools: Vec<String>,
 }
 
+/// Where a config was loaded from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigSource {
+    /// Explicit path given via `--config`.
+    Explicit(PathBuf),
+    /// Found by walking up from the current directory.
+    Discovered(PathBuf),
+    /// No file found — using built-in defaults.
+    Defaults,
+}
+
+impl std::fmt::Display for ConfigSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Explicit(p) => write!(f, "{}", p.display()),
+            Self::Discovered(p) => write!(f, "{}", p.display()),
+            Self::Defaults => write!(f, "(built-in defaults)"),
+        }
+    }
+}
+
+/// Walk up from the current directory looking for `insilo.toml`.
+///
+/// Returns the first path found, or `None` if no config file exists
+/// in any ancestor directory.
+pub fn find_config() -> Option<PathBuf> {
+    let mut dir = std::env::current_dir().ok()?;
+    loop {
+        let candidate = dir.join("insilo.toml");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
 impl Config {
     /// Load config from a file, falling back to built-in defaults.
     pub fn load(path: Option<&PathBuf>) -> anyhow::Result<Self> {
-        let source = match path {
+        Self::load_with_source(path).map(|(cfg, _)| cfg)
+    }
+
+    /// Load config and report where it came from.
+    pub fn load_with_source(path: Option<&PathBuf>) -> anyhow::Result<(Self, ConfigSource)> {
+        match path {
             Some(p) => {
                 let content = std::fs::read_to_string(p)
                     .map_err(|e| anyhow::anyhow!("cannot read config {:?}: {e}", p))?;
-                content
+                let cfg: Config =
+                    toml::from_str(&content).map_err(|e| anyhow::anyhow!("invalid config: {e}"))?;
+                Ok((cfg, ConfigSource::Explicit(p.clone())))
             }
             None => {
-                // Try insilo.toml in the current directory; fall back to defaults.
-                if let Ok(content) = std::fs::read_to_string("insilo.toml") {
-                    content
+                // Walk up directories to find insilo.toml.
+                if let Some(found) = find_config() {
+                    let content = std::fs::read_to_string(&found)
+                        .map_err(|e| anyhow::anyhow!("cannot read config {:?}: {e}", found))?;
+                    let cfg: Config = toml::from_str(&content)
+                        .map_err(|e| anyhow::anyhow!("invalid config: {e}"))?;
+                    Ok((cfg, ConfigSource::Discovered(found)))
                 } else {
-                    return Ok(Self::default_config());
+                    Ok((Self::default_config(), ConfigSource::Defaults))
                 }
             }
-        };
-
-        let cfg: Config =
-            toml::from_str(&source).map_err(|e| anyhow::anyhow!("invalid config: {e}"))?;
-        Ok(cfg)
+        }
     }
 
     /// Parse the built-in default config (always succeeds).
@@ -564,5 +609,49 @@ mod tests {
         assert_eq!(cfg.sandbox.workspace, PathBuf::from("."));
         assert!(cfg.network.zone2_enabled);
         assert!(cfg.security.seccomp);
+    }
+
+    #[test]
+    fn load_with_source_explicit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg_path, "[sandbox]\nworkspace = \".\"\n").unwrap();
+        let (_, source) = Config::load_with_source(Some(&cfg_path)).unwrap();
+        assert_eq!(source, ConfigSource::Explicit(cfg_path));
+    }
+
+    #[test]
+    fn load_with_source_missing_explicit_errors() {
+        let path = PathBuf::from("/nonexistent/insilo.toml");
+        assert!(Config::load_with_source(Some(&path)).is_err());
+    }
+
+    #[test]
+    fn config_source_display() {
+        assert_eq!(ConfigSource::Defaults.to_string(), "(built-in defaults)");
+        let p = PathBuf::from("/tmp/insilo.toml");
+        assert!(ConfigSource::Explicit(p.clone())
+            .to_string()
+            .contains("/tmp/insilo.toml"));
+        assert!(ConfigSource::Discovered(p)
+            .to_string()
+            .contains("/tmp/insilo.toml"));
+    }
+
+    #[test]
+    fn find_config_from_subdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("insilo.toml");
+        std::fs::write(&cfg, "[sandbox]\nworkspace = \".\"\n").unwrap();
+        let subdir = tmp.path().join("a").join("b").join("c");
+        std::fs::create_dir_all(&subdir).unwrap();
+
+        // Temporarily change directory to the subdir.
+        let orig = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&subdir).unwrap();
+        let found = find_config();
+        std::env::set_current_dir(orig).unwrap();
+
+        assert_eq!(found, Some(cfg));
     }
 }

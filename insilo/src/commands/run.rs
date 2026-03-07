@@ -338,7 +338,12 @@ fn expand_env_vars(input: &str) -> String {
 }
 
 fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
-    let mut cfg = Config::load(args.config.as_ref())?;
+    use crate::config::ConfigSource;
+
+    let (mut cfg, config_source) = Config::load_with_source(args.config.as_ref())?;
+    if let ConfigSource::Discovered(ref p) = config_source {
+        info!("using config: {}", p.display());
+    }
 
     // Apply CLI overrides to config.
     if let Some(ws) = args.workspace {
@@ -657,6 +662,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             landlock_enabled,
             session_name,
             &args.cmd,
+            Some(&config_source),
         );
     }
 
@@ -923,6 +929,7 @@ fn fmt_proxy_bytes(bytes: u64) -> String {
 }
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
+#[allow(clippy::too_many_arguments)]
 fn print_startup_banner(
     cfg: &Config,
     proxy_port: u16,
@@ -931,6 +938,7 @@ fn print_startup_banner(
     landlock_enabled: bool,
     session_name: Option<&str>,
     cmd: &[String],
+    config_source: Option<&crate::config::ConfigSource>,
 ) {
     use std::io::Write;
 
@@ -961,6 +969,17 @@ fn print_startup_banner(
         err,
         "{bold}insilo sandbox{rst}{name_str}  {dim}proxy :{proxy_port}  dns :{dns_port}{rst}"
     );
+    if let Some(src) = config_source {
+        match src {
+            crate::config::ConfigSource::Explicit(p) => {
+                let _ = writeln!(err, "  {dim}config {}{rst}", p.display());
+            }
+            crate::config::ConfigSource::Discovered(p) => {
+                let _ = writeln!(err, "  {dim}config {}{rst}", p.display());
+            }
+            crate::config::ConfigSource::Defaults => {}
+        }
+    }
 
     // Command being sandboxed.
     let cmd_display = cmd
@@ -2010,13 +2029,14 @@ mod tests {
             true,
             None,
             &["echo".into(), "hello".into()],
+            None,
         );
     }
 
     #[test]
     fn startup_banner_no_zone1_hosts() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()]);
+        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()], None);
     }
 
     #[test]
@@ -2028,7 +2048,7 @@ mod tests {
             false,
             false,
         );
-        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()]);
+        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()], None);
     }
 
     #[test]
@@ -2076,7 +2096,7 @@ mod tests {
                 allowed_tools: vec!["read_file".into(), "bash".into()],
             },
         };
-        print_startup_banner(&cfg, 9999, 4444, None, true, None, &["test".into()]);
+        print_startup_banner(&cfg, 9999, 4444, None, true, None, &["test".into()], None);
     }
 
     #[test]
@@ -2092,6 +2112,7 @@ mod tests {
             true,
             cfg.sandbox.name.as_deref(),
             &["test".into()],
+            None,
         );
     }
 
@@ -2320,6 +2341,7 @@ mod tests {
             true,
             None,
             &["test".into()],
+            None,
         );
     }
 
@@ -2334,6 +2356,7 @@ mod tests {
             true,
             Some("my-project"),
             &["claude".into()],
+            None,
         );
     }
 
@@ -2349,6 +2372,7 @@ mod tests {
             true,
             None,
             &["bash".into(), "-c".into(), "echo hello world".into()],
+            None,
         );
     }
 

@@ -204,9 +204,10 @@ insilo completions fish
 
 ## Configuration
 
-By default insilo looks for `insilo.toml` in the current directory. If not found,
-built-in defaults are used. See [`examples/`](examples/) for ready-to-use
-configs:
+Config is auto-discovered by walking up from the current directory (like `.git`).
+The first `insilo.toml` found is used. If none is found, built-in defaults apply.
+Use `--config` to specify an explicit path. See [`examples/`](examples/) for
+ready-to-use configs:
 
 - [`claude-strict.toml`](examples/claude-strict.toml) — Claude Code with gate, path rules, Zone 2 limits
 - [`claude-vm.toml`](examples/claude-vm.toml) — Claude Code with microVM + namespace + gate (maximum isolation)
