@@ -275,6 +275,22 @@ fn parse_zone1_path_rule(raw: &str) -> anyhow::Result<(String, Vec<String>)> {
     Ok((host, paths))
 }
 
+/// Strip surrounding single or double quotes from an env-file value.
+///
+/// Many `.env` files use `KEY="value"` or `KEY='value'` — we strip the
+/// outer quotes so the value is stored without them (matching dotenv
+/// convention).  Values without matching quotes are returned unchanged.
+fn strip_env_quotes(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        return trimmed[1..trimmed.len() - 1].to_string();
+    }
+    s.to_string()
+}
+
 /// Expand `$VAR_NAME` and `${VAR_NAME}` references in a string using
 /// environment variables.  Unset variables are replaced with empty string.
 /// A literal `$` can be escaped as `$$`.
@@ -421,7 +437,8 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
                     trimmed
                 )
             })?;
-            cfg.secrets.insert(key.trim().to_string(), val.to_string());
+            cfg.secrets
+                .insert(key.trim().to_string(), strip_env_quotes(val));
         }
     }
     for kv in &args.secret {
@@ -2306,7 +2323,7 @@ mod tests {
             let (key, val) = trimmed.split_once('=').ok_or_else(|| {
                 anyhow::anyhow!("line {}: {:?} is not KEY=VALUE", lineno + 1, trimmed)
             })?;
-            map.insert(key.trim().to_string(), val.to_string());
+            map.insert(key.trim().to_string(), strip_env_quotes(val));
         }
         Ok(map)
     }
@@ -2345,6 +2362,44 @@ mod tests {
     fn env_file_line_without_equals_is_error() {
         let content = "NOEQUALSSIGN\n";
         assert!(parse_env_content(content).is_err());
+    }
+
+    #[test]
+    fn env_file_strips_double_quotes() {
+        let content = "KEY=\"my-value\"\n";
+        let map = parse_env_content(content).unwrap();
+        assert_eq!(map.get("KEY").map(String::as_str), Some("my-value"));
+    }
+
+    #[test]
+    fn env_file_strips_single_quotes() {
+        let content = "KEY='my-value'\n";
+        let map = parse_env_content(content).unwrap();
+        assert_eq!(map.get("KEY").map(String::as_str), Some("my-value"));
+    }
+
+    #[test]
+    fn env_file_mismatched_quotes_preserved() {
+        let content = "KEY=\"my-value'\n";
+        let map = parse_env_content(content).unwrap();
+        assert_eq!(map.get("KEY").map(String::as_str), Some("\"my-value'"));
+    }
+
+    #[test]
+    fn env_file_unquoted_value_preserved() {
+        let content = "KEY=plain-value\n";
+        let map = parse_env_content(content).unwrap();
+        assert_eq!(map.get("KEY").map(String::as_str), Some("plain-value"));
+    }
+
+    #[test]
+    fn strip_env_quotes_empty_string() {
+        assert_eq!(strip_env_quotes(""), "");
+    }
+
+    #[test]
+    fn strip_env_quotes_single_char() {
+        assert_eq!(strip_env_quotes("x"), "x");
     }
 
     // ── --zone1-path-rule parsing ────────────────────────────────────────
