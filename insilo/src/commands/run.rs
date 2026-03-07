@@ -1662,15 +1662,12 @@ fn run_with_vm(
                 }
             }
 
-            // Apply seccomp before entering VM.
+            // NOTE: seccomp is NOT applied to the VMM process.
+            // The VMM needs ioctl(KVM_*) and other syscalls to manage the
+            // microVM.  The VM itself provides stronger isolation than seccomp
+            // — a separate kernel with its own syscall boundary.
             if seccomp_enabled {
-                let sc_cfg = SeccompConfig {
-                    profile: SeccompProfile::Strict,
-                };
-                if let Err(e) = seccomp_apply(&sc_cfg) {
-                    eprintln!("insilo: seccomp (VM): {e}");
-                    std::process::exit(1);
-                }
+                info!("seccomp skipped for VMM process (VM provides kernel-level isolation)");
             }
 
             // Enter the VM — this replaces the process and never returns.
