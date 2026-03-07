@@ -11,6 +11,7 @@ pub fn config(sub: ConfigSubcommand) -> i32 {
         ConfigSubcommand::Validate { config } => validate(config.as_ref()),
         ConfigSubcommand::Diff { config } => diff(config.as_ref()),
         ConfigSubcommand::Explain { config } => explain(config.as_ref()),
+        ConfigSubcommand::CheckHost { config, hosts } => check_host(config.as_ref(), &hosts),
     }
 }
 
@@ -269,6 +270,59 @@ fn explain(path: Option<&PathBuf>) -> i32 {
             println!("    • {v}");
         }
         println!();
+    }
+
+    0
+}
+
+fn check_host(path: Option<&PathBuf>, hosts: &[String]) -> i32 {
+    let cfg = match Config::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("insilo: {e}");
+            return 1;
+        }
+    };
+
+    let zone1_path_rules: Vec<insilo_proxy::zone::Zone1PathRule> = cfg
+        .network
+        .zone1_path_rules
+        .iter()
+        .map(|r| insilo_proxy::zone::Zone1PathRule {
+            host: r.host.clone(),
+            paths: r.paths.clone(),
+        })
+        .collect();
+
+    let classifier = insilo_proxy::zone::ZoneClassifier::new(
+        cfg.network.allow_hosts.clone(),
+        cfg.network.zone2_enabled,
+    )
+    .with_zone2_allow_domains(cfg.network.zone2_allow_domains.clone())
+    .with_zone1_path_rules(zone1_path_rules)
+    .with_blocked_hosts(cfg.network.blocked_hosts.clone());
+
+    let color = super::color::use_color(&std::io::stdout());
+    let (grn, red, cyn, rst) = if color {
+        ("\x1b[32m", "\x1b[31m", "\x1b[36m", "\x1b[0m")
+    } else {
+        ("", "", "", "")
+    };
+
+    for host in hosts {
+        let zone = classifier.classify_host(host);
+        let (zone_str, zone_color, desc) = match zone {
+            insilo_proxy::zone::Zone::Zone1 => (
+                "Zone 1",
+                grn,
+                "allowlisted (full access + secret injection)",
+            ),
+            insilo_proxy::zone::Zone::Zone2 => {
+                ("Zone 2", cyn, "public web (GET/HEAD only, auth stripped)")
+            }
+            insilo_proxy::zone::Zone::Zone3 => ("Zone 3", red, "blocked"),
+        };
+        println!("{host}  →  {zone_color}{zone_str}{rst}  {desc}");
     }
 
     0

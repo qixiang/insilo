@@ -313,6 +313,16 @@ pub enum ConfigSubcommand {
         #[arg(short, long, value_name = "FILE")]
         config: Option<std::path::PathBuf>,
     },
+    /// Show which zone a host would be classified as
+    CheckHost {
+        /// Config file path
+        #[arg(short, long, value_name = "FILE")]
+        config: Option<std::path::PathBuf>,
+
+        /// Hostname(s) to classify
+        #[arg(required = true)]
+        hosts: Vec<String>,
+    },
 }
 
 #[derive(clap::Args, Debug)]
@@ -950,6 +960,27 @@ mod tests {
             Command::Config(a) => match a.subcommand {
                 ConfigSubcommand::Explain { config } => assert!(config.is_none()),
                 other => panic!("expected Explain, got {other:?}"),
+            },
+            _ => panic!("expected Config"),
+        }
+    }
+
+    #[test]
+    fn parse_config_check_host() {
+        let cli = Cli::parse_from([
+            "insilo",
+            "config",
+            "check-host",
+            "api.anthropic.com",
+            "google.com",
+        ]);
+        match cli.command {
+            Command::Config(a) => match a.subcommand {
+                ConfigSubcommand::CheckHost { config, hosts } => {
+                    assert!(config.is_none());
+                    assert_eq!(hosts, vec!["api.anthropic.com", "google.com"]);
+                }
+                other => panic!("expected CheckHost, got {other:?}"),
             },
             _ => panic!("expected Config"),
         }

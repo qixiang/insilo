@@ -134,6 +134,54 @@ fn config_explain_default() {
     assert!(stdout.contains("Network"));
 }
 
+// ── insilo config check-host ──────────────────────────────────────────────────
+
+#[test]
+fn config_check_host_default() {
+    let output = Command::new(insilo_bin())
+        .args([
+            "config",
+            "check-host",
+            "google.com",
+            "169.254.169.254",
+            "localhost",
+        ])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("google.com") && stdout.contains("Zone 2"));
+    assert!(stdout.contains("169.254.169.254") && stdout.contains("Zone 3"));
+    assert!(stdout.contains("localhost") && stdout.contains("Zone 3"));
+}
+
+#[test]
+fn config_check_host_with_allow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        "[sandbox]\nworkspace = \".\"\n[network]\nallow_hosts = [\"api.anthropic.com\"]\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args([
+            "config",
+            "check-host",
+            "-c",
+            cfg_path.to_str().unwrap(),
+            "api.anthropic.com",
+        ])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Zone 1"),
+        "api.anthropic.com should be Zone 1: {stdout}"
+    );
+}
+
 // ── insilo init ───────────────────────────────────────────────────────────────
 
 #[test]
