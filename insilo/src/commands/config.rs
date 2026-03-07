@@ -619,6 +619,28 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Zone 2 settings have no effect when zone2 is disabled.
+    if !cfg.network.zone2_enabled {
+        if !cfg.network.zone2_allow_domains.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: "network.zone2_allow_domains is set but zone2_enabled is false — the domain list has no effect".into(),
+            });
+        }
+        if cfg.network.zone2_max_requests.is_some() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: "network.zone2_max_requests is set but zone2_enabled is false — the limit has no effect".into(),
+            });
+        }
+        if cfg.network.zone2_max_bytes.is_some() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: "network.zone2_max_bytes is set but zone2_enabled is false — the limit has no effect".into(),
+            });
+        }
+    }
+
     // Zone 2 limits of 0 block all traffic — likely a misconfiguration.
     if cfg.network.zone2_max_requests == Some(0) {
         issues.push(Issue {
@@ -1410,6 +1432,49 @@ mod tests {
         assert!(!issues
             .iter()
             .any(|i| i.message.contains("zone2_allow_domains")));
+    }
+
+    #[test]
+    fn zone2_settings_with_zone2_disabled_warn() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_enabled = false;
+        cfg.network.zone2_allow_domains = vec!["docs.python.org".into()];
+        cfg.network.zone2_max_requests = Some(100);
+        cfg.network.zone2_max_bytes = Some(1_000_000);
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("zone2_allow_domains")
+                    && i.message.contains("no effect")),
+            "should warn about zone2_allow_domains when zone2 disabled"
+        );
+        assert!(
+            issues.iter().any(
+                |i| i.message.contains("zone2_max_requests") && i.message.contains("no effect")
+            ),
+            "should warn about zone2_max_requests when zone2 disabled"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("zone2_max_bytes") && i.message.contains("no effect")),
+            "should warn about zone2_max_bytes when zone2 disabled"
+        );
+    }
+
+    #[test]
+    fn zone2_settings_with_zone2_enabled_no_extra_warnings() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_enabled = true;
+        cfg.network.zone2_allow_domains = vec!["docs.python.org".into()];
+        cfg.network.zone2_max_requests = Some(100);
+        cfg.network.zone2_max_bytes = Some(1_000_000);
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues.iter().any(|i| i.message.contains("no effect")),
+            "should not warn about zone2 settings when zone2 is enabled"
+        );
     }
 
     #[test]
