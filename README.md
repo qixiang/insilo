@@ -74,7 +74,7 @@ make ci                  # fmt-check + clippy + test
 ## Testing
 
 ```bash
-cargo test               # full suite (901 tests, ~1s)
+cargo test               # full suite (908 tests, ~1s)
 cargo test -p insilo-proxy # proxy/DNS tests only
 cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 ```
@@ -131,6 +131,7 @@ insilo init                    # write default insilo.toml
 insilo init --preset claude    # tailored for Claude Code
 insilo init --preset opencode  # tailored for OpenCode
 insilo init --preset aider     # tailored for Aider
+insilo init --preset codex     # tailored for OpenAI Codex CLI
 insilo init --list             # show available presets
 insilo init --force            # overwrite existing file
 ```

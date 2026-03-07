@@ -673,6 +673,22 @@ fn init_preset_aider() {
     assert!(content.contains("api.deepseek.com"));
 }
 
+// ── insilo init --preset codex ──────────────────────────────────────────
+
+#[test]
+fn init_preset_codex() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("insilo.toml");
+    let output = Command::new(insilo_bin())
+        .args(["init", "--preset", "codex", "--output"])
+        .arg(&out)
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let content = std::fs::read_to_string(&out).unwrap();
+    assert!(content.contains("api.openai.com"));
+}
+
 // ── example configs ───────────────────────────────────────────────────────
 
 #[test]

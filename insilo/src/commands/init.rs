@@ -10,6 +10,7 @@ fn preset_config(name: &str) -> Option<&'static str> {
         "claude" => Some(PRESET_CLAUDE),
         "opencode" => Some(PRESET_OPENCODE),
         "aider" => Some(PRESET_AIDER),
+        "codex" => Some(PRESET_CODEX),
         _ => None,
     }
 }
@@ -133,6 +134,40 @@ drop_capabilities = [
 ]
 "#;
 
+const PRESET_CODEX: &str = r#"# insilo preset: codex
+# Tailored for OpenAI Codex CLI (https://github.com/openai/codex)
+
+[sandbox]
+workspace = "."
+# name = "codex-project"
+# timeout = "2h"
+
+[network]
+zone2_enabled = true
+allow_hosts = [
+    "api.openai.com",
+]
+
+[secrets]
+# OPENAI_API_KEY = "$OPENAI_API_KEY"
+
+[gate]
+enabled = false
+
+[security]
+seccomp = true
+network_namespace = false
+# vm = true             # run inside KVM microVM (requires --features vm)
+# vm_vcpus = 2
+# vm_ram_mib = 512
+drop_capabilities = [
+    "CAP_NET_RAW",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_ADMIN",
+    "CAP_MKNOD",
+]
+"#;
+
 pub fn list_presets() -> i32 {
     let presets = [
         (
@@ -147,6 +182,7 @@ pub fn list_presets() -> i32 {
             "aider",
             "Aider — Anthropic + OpenAI + DeepSeek APIs, gate disabled",
         ),
+        ("codex", "OpenAI Codex CLI — OpenAI API, gate disabled"),
     ];
 
     eprintln!("Available presets:");
@@ -175,7 +211,7 @@ pub fn init(output: Option<PathBuf>, force: bool, preset: Option<&str>) -> i32 {
             Some(cfg) => cfg,
             None => {
                 eprintln!("insilo: unknown preset \"{name}\"");
-                eprintln!("      available presets: claude, opencode, aider");
+                eprintln!("      available presets: claude, opencode, aider, codex");
                 return 1;
             }
         },
@@ -300,8 +336,23 @@ mod tests {
     }
 
     #[test]
+    fn init_preset_codex() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("insilo.toml");
+        let result = init(Some(out.clone()), false, Some("codex"));
+        assert_eq!(result, 0);
+        let content = std::fs::read_to_string(&out).unwrap();
+        let cfg: crate::config::Config = toml::from_str(&content).unwrap();
+        assert!(cfg
+            .network
+            .allow_hosts
+            .contains(&"api.openai.com".to_string()));
+        assert!(!cfg.gate.enabled);
+    }
+
+    #[test]
     fn all_presets_produce_valid_config() {
-        for name in &["claude", "opencode", "aider"] {
+        for name in &["claude", "opencode", "aider", "codex"] {
             let content = preset_config(name).unwrap();
             let _cfg: crate::config::Config = toml::from_str(content)
                 .unwrap_or_else(|e| panic!("preset {name} is invalid TOML: {e}"));
