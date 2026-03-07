@@ -1,4 +1,4 @@
-.PHONY: build release install test lint fmt man clean
+.PHONY: build release release-vm install install-vm test lint fmt man clean
 
 build:
 	cargo build
@@ -6,8 +6,15 @@ build:
 release:
 	cargo build --release
 
+release-vm:
+	cargo build --release --features vm
+
 install:
 	cargo install --path insilo
+	cargo install --path insilo-gate
+
+install-vm:
+	cargo install --path insilo --features vm
 	cargo install --path insilo-gate
 
 test:
