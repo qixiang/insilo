@@ -787,10 +787,7 @@ fn run_child_killed_by_signal_returns_128_plus_signum() {
     // On some systems the shell may handle SIGTERM differently, so also accept
     // exit code 143 directly from the shell.
     let code = output.status.code().unwrap_or(-1);
-    assert!(
-        code == 143 || code == 128 + 15,
-        "expected exit code 143 (128 + SIGTERM), got {code}"
-    );
+    assert_eq!(code, 143, "expected exit code 143 (128 + SIGTERM), got {code}");
 }
 
 /// Verify that a normal exit code passes through correctly.

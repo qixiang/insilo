@@ -495,6 +495,13 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             }
         }
         eprintln!("# Effective configuration (--dry-run)");
+        match &config_source {
+            ConfigSource::Explicit(p) => eprintln!("# Config: {}", p.display()),
+            ConfigSource::Discovered(p) => {
+                eprintln!("# Config: {} (auto-discovered)", p.display())
+            }
+            ConfigSource::Defaults => eprintln!("# Config: defaults (no insilo.toml found)"),
+        }
         eprintln!("# Command: {}", args.cmd.join(" "));
         if let Some(ref t) = args.timeout {
             eprintln!("# Timeout: {t} (from --timeout)");
