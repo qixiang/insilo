@@ -74,7 +74,7 @@ make ci                  # fmt-check + clippy + test
 ## Testing
 
 ```bash
-cargo test               # full suite (843 tests, ~1s)
+cargo test               # full suite (849 tests, ~1s)
 cargo test -p insilo-proxy # proxy/DNS tests only
 cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 ```
@@ -105,7 +105,7 @@ insilo run --config insilo.toml -- opencode  # with a config file
 | `--zone2-max-requests N` | Per-session Zone 2 request limit |
 | `--zone2-max-bytes N` | Per-session Zone 2 byte limit |
 | `--no-zone2` | Disable Zone 2 entirely |
-| `--gate` | Enable MCP gate for this session |
+| `--gate` / `--no-gate` | Enable/disable MCP gate for this session |
 | `--secret KEY=VALUE` | Inject a secret (repeatable) |
 | `--env KEY=VALUE` | Set environment variable (repeatable) |
 | `--env-file FILE` | Load secrets from a `.env` file |
@@ -119,7 +119,7 @@ insilo run --config insilo.toml -- opencode  # with a config file
 | `--dry-run` | Show effective config and exit |
 | `--no-seccomp` | Disable seccomp (debugging) |
 | `--no-landlock` | Disable Landlock (debugging) |
-| `--network-namespace` | Force all traffic through proxy via nftables DNAT |
+| `--network-namespace` / `--no-network-namespace` | Enable/disable network namespace isolation |
 | `--vm` | Run inside a libkrun microVM (requires `--features vm`) |
 | `--vm-cpus N` | vCPU count for microVM (1–16, default 2) |
 | `--vm-ram MIB` | RAM for microVM in MiB (default 512) |

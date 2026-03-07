@@ -594,6 +594,67 @@ fn run_dry_run_with_network_namespace_flag() {
     );
 }
 
+// ── --no-gate flag ────────────────────────────────────────────────────────
+
+#[test]
+fn run_dry_run_no_gate_overrides_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg,
+        "[sandbox]\nworkspace = \".\"\n[gate]\nenabled = true\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["run", "--dry-run", "--no-gate", "--config"])
+        .arg(&cfg)
+        .args(["--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("enabled = false"),
+        "dry-run should show gate enabled = false, got: {stdout}"
+    );
+}
+
+// ── --no-network-namespace flag ──────────────────────────────────────────
+
+#[test]
+fn run_dry_run_no_network_namespace_overrides_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg,
+        "[sandbox]\nworkspace = \".\"\n[security]\nnetwork_namespace = true\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["run", "--dry-run", "--no-network-namespace", "--config"])
+        .arg(&cfg)
+        .args(["--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("network_namespace = false"),
+        "dry-run should show network_namespace = false, got: {stdout}"
+    );
+}
+
+// ── --gate/--no-gate conflict ────────────────────────────────────────────
+
+#[test]
+fn run_gate_and_no_gate_conflict() {
+    let output = Command::new(insilo_bin())
+        .args(["run", "--gate", "--no-gate", "--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(!output.status.success());
+}
+
 // ── --vm flag ──────────────────────────────────────────────────────────────
 
 #[test]

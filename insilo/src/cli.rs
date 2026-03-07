@@ -158,8 +158,13 @@ pub struct RunArgs {
 
     /// Enable the MCP gate for this session (writes .mcp.json to workspace;
     /// requires insilo-gate on PATH or alongside the insilo binary)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "no_gate")]
     pub gate: bool,
+
+    /// Disable the MCP gate for this session (overrides gate.enabled = true
+    /// in the config file)
+    #[arg(long, conflicts_with = "gate")]
+    pub no_gate: bool,
 
     /// Disable seccomp-BPF syscall filtering for this session (for debugging)
     #[arg(long)]
@@ -171,8 +176,13 @@ pub struct RunArgs {
 
     /// Enable network namespace isolation (forces all traffic through proxy
     /// via nftables DNAT).  Overrides security.network_namespace in config.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "no_network_namespace")]
     pub network_namespace: bool,
+
+    /// Disable network namespace isolation for this session (overrides
+    /// security.network_namespace = true in the config file)
+    #[arg(long, conflicts_with = "network_namespace")]
+    pub no_network_namespace: bool,
 
     /// Run the sandboxed command inside a libkrun microVM (requires KVM
     /// and insilo compiled with --features vm).
@@ -732,6 +742,30 @@ mod tests {
         match cli.command {
             Command::Run(args) => {
                 assert!(args.network_namespace);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_no_gate_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--no-gate", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.no_gate);
+                assert!(!args.gate);
+            }
+            _ => panic!("expected Run"),
+        }
+    }
+
+    #[test]
+    fn parse_run_no_network_namespace_flag() {
+        let cli = Cli::parse_from(["insilo", "run", "--no-network-namespace", "--", "echo"]);
+        match cli.command {
+            Command::Run(args) => {
+                assert!(args.no_network_namespace);
+                assert!(!args.network_namespace);
             }
             _ => panic!("expected Run"),
         }
