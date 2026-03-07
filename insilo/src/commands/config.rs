@@ -638,6 +638,19 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Duplicate entries in allowed_tools.
+    let mut seen_tools: Vec<&str> = Vec::new();
+    for tool in &cfg.gate.allowed_tools {
+        if seen_tools.contains(&tool.as_str()) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!("gate.allowed_tools contains duplicate entry {tool:?}"),
+            });
+        } else {
+            seen_tools.push(tool);
+        }
+    }
+
     // ── network ───────────────────────────────────────────────────────────────
 
     let mut seen_hosts: Vec<&str> = Vec::new();
@@ -649,6 +662,30 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
             });
         } else {
             seen_hosts.push(host);
+        }
+    }
+
+    let mut seen_blocked: Vec<&str> = Vec::new();
+    for host in &cfg.network.blocked_hosts {
+        if seen_blocked.contains(&host.as_str()) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!("network.blocked_hosts contains duplicate entry {host:?}"),
+            });
+        } else {
+            seen_blocked.push(host);
+        }
+    }
+
+    let mut seen_z2_domains: Vec<&str> = Vec::new();
+    for domain in &cfg.network.zone2_allow_domains {
+        if seen_z2_domains.contains(&domain.as_str()) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!("network.zone2_allow_domains contains duplicate entry {domain:?}"),
+            });
+        } else {
+            seen_z2_domains.push(domain);
         }
     }
 
@@ -811,6 +848,28 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
             issues.push(Issue {
                 severity: Severity::Error,
                 message: "security.vm = true but insilo was compiled without --features vm".into(),
+            });
+        }
+    }
+
+    // VM settings have no effect when vm is disabled.
+    if !cfg.security.vm {
+        if cfg.security.vm_vcpus != 2 {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "security.vm_vcpus = {} but security.vm is false — has no effect",
+                    cfg.security.vm_vcpus
+                ),
+            });
+        }
+        if cfg.security.vm_ram_mib != 512 {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "security.vm_ram_mib = {} but security.vm is false — has no effect",
+                    cfg.security.vm_ram_mib
+                ),
             });
         }
     }
@@ -1549,6 +1608,74 @@ mod tests {
                 .iter()
                 .any(|i| i.message.contains("gate.enabled is false")),
             "should not warn about gate settings when gate is enabled"
+        );
+    }
+
+    #[test]
+    fn duplicate_blocked_host_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["evil.com".into(), "evil.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("blocked_hosts")));
+    }
+
+    #[test]
+    fn duplicate_zone2_allow_domain_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_allow_domains = vec!["docs.python.org".into(), "docs.python.org".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("zone2_allow_domains")));
+    }
+
+    #[test]
+    fn duplicate_allowed_tools_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.allowed_tools = vec!["Read".into(), "Read".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("allowed_tools")));
+    }
+
+    #[test]
+    fn vm_settings_with_vm_disabled_warn() {
+        let mut cfg = base_cfg();
+        cfg.security.vm = false;
+        cfg.security.vm_vcpus = 4;
+        cfg.security.vm_ram_mib = 1024;
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("vm_vcpus") && i.message.contains("no effect")),
+            "should warn about vm_vcpus when vm disabled"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("vm_ram_mib") && i.message.contains("no effect")),
+            "should warn about vm_ram_mib when vm disabled"
+        );
+    }
+
+    #[test]
+    fn vm_default_settings_with_vm_disabled_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.security.vm = false;
+        cfg.security.vm_vcpus = 2;
+        cfg.security.vm_ram_mib = 512;
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues.iter().any(|i| i.message.contains("vm_vcpus")),
+            "should not warn about default vm_vcpus"
+        );
+        assert!(
+            !issues.iter().any(|i| i.message.contains("vm_ram_mib")),
+            "should not warn about default vm_ram_mib"
         );
     }
 

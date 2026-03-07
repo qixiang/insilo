@@ -32,9 +32,8 @@ use tracing::{debug, info, warn};
 /// Locate the `insilo-gate` binary: check the directory of the running executable
 /// first, then fall back to PATH.
 fn find_gate_binary() -> anyhow::Result<PathBuf> {
-    super::doctor::find_gate_binary().ok_or_else(|| {
-        anyhow::anyhow!("insilo-gate binary not found alongside insilo or on PATH")
-    })
+    super::doctor::find_gate_binary()
+        .ok_or_else(|| anyhow::anyhow!("insilo-gate binary not found alongside insilo or on PATH"))
 }
 
 /// RAII guard that writes `.mcp.json` to the workspace and removes it on drop.
