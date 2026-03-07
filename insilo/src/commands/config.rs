@@ -89,6 +89,9 @@ fn explain(path: Option<&PathBuf>) -> i32 {
     };
 
     println!("{bold}Security Posture Summary{rst}");
+    if let Some(ref name) = cfg.sandbox.name {
+        println!("  Session: {bold}{name}{rst}");
+    }
     println!();
 
     // Filesystem.
@@ -483,6 +486,33 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
             issues.push(Issue {
                 severity: Severity::Warning,
                 message: format!("sandbox.rw_paths[{i}] {:?} does not exist", p),
+            });
+        }
+    }
+
+    // Duplicate inherit_env entries.
+    let mut seen_inherit: Vec<&str> = Vec::new();
+    for var in &cfg.sandbox.inherit_env {
+        if seen_inherit.contains(&var.as_str()) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!("sandbox.inherit_env contains duplicate entry {var:?}"),
+            });
+        } else {
+            seen_inherit.push(var);
+        }
+    }
+
+    // Inheriting secret-like env vars bypasses the proxy substitution model.
+    const SENSITIVE_PATTERNS: &[&str] = &["_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "_CREDENTIAL"];
+    for var in &cfg.sandbox.inherit_env {
+        let upper = var.to_ascii_uppercase();
+        if SENSITIVE_PATTERNS.iter().any(|pat| upper.ends_with(pat)) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "sandbox.inherit_env includes {var:?} which looks like a secret — consider using [secrets] instead so the real value never enters the sandbox"
+                ),
             });
         }
     }
@@ -1609,6 +1639,38 @@ mod tests {
                 .any(|i| i.message.contains("gate.enabled is false")),
             "should not warn about gate settings when gate is enabled"
         );
+    }
+
+    #[test]
+    fn duplicate_inherit_env_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.inherit_env = vec!["LANG".into(), "LANG".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("inherit_env")));
+    }
+
+    #[test]
+    fn inherit_env_with_secret_like_name_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.inherit_env = vec!["ANTHROPIC_API_KEY".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("ANTHROPIC_API_KEY")
+                && i.message.contains("[secrets]")
+        }));
+    }
+
+    #[test]
+    fn inherit_env_normal_vars_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.inherit_env = vec!["LANG".into(), "TERM".into(), "TZ".into()];
+        let issues = collect_issues(&cfg);
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("inherit_env") && i.message.contains("secret")));
     }
 
     #[test]
