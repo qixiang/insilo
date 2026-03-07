@@ -695,6 +695,37 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
 
     // ── network ───────────────────────────────────────────────────────────────
 
+    // Warn about hostnames that look like URLs or contain paths — these fields
+    // expect plain hostnames (e.g. "api.anthropic.com", not "https://api.anthropic.com/v1").
+    for (field, entries) in [
+        ("network.allow_hosts", &cfg.network.allow_hosts),
+        ("network.blocked_hosts", &cfg.network.blocked_hosts),
+        (
+            "network.zone2_allow_domains",
+            &cfg.network.zone2_allow_domains,
+        ),
+    ] {
+        for entry in entries {
+            if entry.contains("://") {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "{field} entry {entry:?} contains a URL scheme — use the hostname only (e.g. {:?})",
+                        entry.split("://").nth(1).unwrap_or(entry).split('/').next().unwrap_or(entry)
+                    ),
+                });
+            } else if entry.contains('/') {
+                let host_part = entry.split('/').next().unwrap_or(entry);
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "{field} entry {entry:?} contains a path — use the hostname only ({host_part:?}); for path restrictions use [[network.zone1_path_rules]]"
+                    ),
+                });
+            }
+        }
+    }
+
     let mut seen_hosts: Vec<&str> = Vec::new();
     for host in &cfg.network.allow_hosts {
         if seen_hosts.contains(&host.as_str()) {
@@ -1775,6 +1806,63 @@ mod tests {
         assert!(issues
             .iter()
             .any(|i| i.severity == Severity::Warning && i.message.contains("allowed_tools")));
+    }
+
+    #[test]
+    fn allow_host_with_scheme_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["https://api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("URL scheme")
+                && i.message.contains("api.anthropic.com")
+        }));
+    }
+
+    #[test]
+    fn allow_host_with_path_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com/v1/messages".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("contains a path")
+                && i.message.contains("zone1_path_rules")
+        }));
+    }
+
+    #[test]
+    fn blocked_host_with_scheme_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["http://evil.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("URL scheme")
+                && i.message.contains("blocked_hosts")
+        }));
+    }
+
+    #[test]
+    fn zone2_domain_with_path_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_allow_domains = vec!["docs.python.org/3/library".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("contains a path")
+                && i.message.contains("zone2_allow_domains")
+        }));
+    }
+
+    #[test]
+    fn plain_hostname_no_scheme_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("URL scheme")));
+        assert!(!issues.iter().any(|i| i.message.contains("contains a path")));
     }
 
     #[test]
