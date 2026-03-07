@@ -587,12 +587,45 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    // Non-empty allowed_tools with gate disabled has no effect.
-    if !cfg.gate.allowed_tools.is_empty() && !cfg.gate.enabled {
-        issues.push(Issue {
-            severity: Severity::Warning,
-            message: "gate.allowed_tools is set but gate.enabled is false — the allowlist has no effect without the gate".into(),
-        });
+    // Gate settings have no effect when gate is disabled.
+    if !cfg.gate.enabled {
+        if !cfg.gate.allowed_tools.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: "gate.allowed_tools is set but gate.enabled is false — has no effect"
+                    .into(),
+            });
+        }
+        if !cfg.gate.auto_approve.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message:
+                    "gate.auto_approve rules are set but gate.enabled is false — has no effect"
+                        .into(),
+            });
+        }
+        if !cfg.gate.auto_deny.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: "gate.auto_deny rules are set but gate.enabled is false — has no effect"
+                    .into(),
+            });
+        }
+        if cfg.gate.timeout_secs.is_some() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: "gate.timeout_secs is set but gate.enabled is false — has no effect"
+                    .into(),
+            });
+        }
+        if cfg.gate.max_calls_per_minute.is_some() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message:
+                    "gate.max_calls_per_minute is set but gate.enabled is false — has no effect"
+                        .into(),
+            });
+        }
     }
 
     // Empty strings in allowed_tools would never match any real MCP tool name.
@@ -1474,6 +1507,48 @@ mod tests {
         assert!(
             !issues.iter().any(|i| i.message.contains("no effect")),
             "should not warn about zone2 settings when zone2 is enabled"
+        );
+    }
+
+    #[test]
+    fn gate_settings_with_gate_disabled_warn() {
+        let mut cfg = base_cfg();
+        cfg.gate.enabled = false;
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "Read".into(),
+            pattern: None,
+        }];
+        cfg.gate.auto_deny = vec![GateAutoApproveRule {
+            action: "Bash".into(),
+            pattern: Some("rm -rf".into()),
+        }];
+        cfg.gate.timeout_secs = Some(30);
+        cfg.gate.max_calls_per_minute = Some(60);
+        cfg.gate.allowed_tools = vec!["Read".into()];
+        let issues = collect_issues(&cfg);
+        let no_effect_count = issues
+            .iter()
+            .filter(|i| i.message.contains("gate.enabled is false"))
+            .count();
+        // auto_approve, auto_deny, timeout_secs, max_calls_per_minute, allowed_tools
+        assert_eq!(no_effect_count, 5, "expected 5 gate-disabled warnings");
+    }
+
+    #[test]
+    fn gate_settings_with_gate_enabled_no_disabled_warnings() {
+        let mut cfg = base_cfg();
+        cfg.gate.enabled = true;
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "Read".into(),
+            pattern: None,
+        }];
+        cfg.gate.timeout_secs = Some(30);
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("gate.enabled is false")),
+            "should not warn about gate settings when gate is enabled"
         );
     }
 
