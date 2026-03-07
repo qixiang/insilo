@@ -108,6 +108,10 @@ pub struct DoctorArgs {
     /// Config file path (checks workspace path when provided)
     #[arg(short, long, value_name = "FILE")]
     pub config: Option<std::path::PathBuf>,
+
+    /// Output results as JSON (for CI/scripting)
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -1216,6 +1220,15 @@ mod tests {
             Command::Doctor(a) => {
                 assert_eq!(a.config.unwrap().to_str().unwrap(), "/tmp/insilo.toml");
             }
+            _ => panic!("expected Doctor"),
+        }
+    }
+
+    #[test]
+    fn parse_doctor_json() {
+        let cli = Cli::parse_from(["insilo", "doctor", "--json"]);
+        match cli.command {
+            Command::Doctor(a) => assert!(a.json),
             _ => panic!("expected Doctor"),
         }
     }

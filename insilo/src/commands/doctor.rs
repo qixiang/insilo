@@ -1,7 +1,54 @@
 use std::path::{Path, PathBuf};
 
 /// Exit-0 when all checks pass or only warnings; exit-1 on any error.
-pub fn doctor(config_path: Option<&PathBuf>) -> i32 {
+pub fn doctor(config_path: Option<&PathBuf>, json: bool) -> i32 {
+    let checks = collect_checks(config_path);
+    let has_error = checks.iter().any(|c| c.status == Status::Error);
+
+    if json {
+        print_json(&checks);
+    } else {
+        print_human(&checks);
+    }
+
+    if has_error {
+        1
+    } else {
+        0
+    }
+}
+
+fn print_json(checks: &[Check]) {
+    let items: Vec<serde_json::Value> = checks
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "name": c.name,
+                "value": c.value,
+                "detail": c.detail,
+                "status": match c.status {
+                    Status::Ok => "ok",
+                    Status::Warning => "warning",
+                    Status::Error => "error",
+                },
+            })
+        })
+        .collect();
+    let errors = checks.iter().filter(|c| c.status == Status::Error).count();
+    let warnings = checks
+        .iter()
+        .filter(|c| c.status == Status::Warning)
+        .count();
+    let obj = serde_json::json!({
+        "checks": items,
+        "errors": errors,
+        "warnings": warnings,
+        "ok": errors == 0,
+    });
+    println!("{}", serde_json::to_string(&obj).unwrap());
+}
+
+fn print_human(checks: &[Check]) {
     use std::io::Write;
 
     let color = super::color::use_color(&std::io::stdout());
@@ -13,11 +60,8 @@ pub fn doctor(config_path: Option<&PathBuf>) -> i32 {
         ("", "", "", "", "")
     };
 
-    let checks = collect_checks(config_path);
-    let has_error = checks.iter().any(|c| c.status == Status::Error);
-
     let _ = writeln!(out, "insilo doctor\n");
-    for c in &checks {
+    for c in checks {
         let (icon, color_code) = match c.status {
             Status::Ok => ("✓", grn),
             Status::Warning => ("⚠", yel),
@@ -49,12 +93,6 @@ pub fn doctor(config_path: Option<&PathBuf>) -> i32 {
             if errors == 1 { "" } else { "s" },
             if warnings == 1 { "" } else { "s" },
         );
-    }
-
-    if has_error {
-        1
-    } else {
-        0
     }
 }
 

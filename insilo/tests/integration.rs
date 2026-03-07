@@ -258,6 +258,21 @@ fn doctor_runs() {
     assert!(stdout.contains("kernel") || stdout.contains("Kernel"));
 }
 
+#[test]
+fn doctor_json_output() {
+    let output = Command::new(insilo_bin())
+        .args(["doctor", "--json"])
+        .output()
+        .expect("failed to run insilo");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("doctor --json should produce valid JSON");
+    assert!(parsed["checks"].is_array());
+    assert!(parsed["errors"].is_number());
+    assert!(parsed["warnings"].is_number());
+    assert!(parsed["ok"].is_boolean());
+}
+
 // ── insilo clean --dry-run ────────────────────────────────────────────────────
 
 #[test]
@@ -787,7 +802,10 @@ fn run_child_killed_by_signal_returns_128_plus_signum() {
     // On some systems the shell may handle SIGTERM differently, so also accept
     // exit code 143 directly from the shell.
     let code = output.status.code().unwrap_or(-1);
-    assert_eq!(code, 143, "expected exit code 143 (128 + SIGTERM), got {code}");
+    assert_eq!(
+        code, 143,
+        "expected exit code 143 (128 + SIGTERM), got {code}"
+    );
 }
 
 /// Verify that a normal exit code passes through correctly.
