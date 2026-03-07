@@ -1134,6 +1134,81 @@ fn run_child_killed_by_signal_returns_128_plus_signum() {
 
 /// Verify that a normal exit code passes through correctly.
 #[test]
+fn config_validate_json_with_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\ninherit_env = [\"ANTHROPIC_API_KEY\"]\n[network]\nzone2_enabled = true\n[secrets]\n[security]\nseccomp = true\n[gate]\nenabled = false\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout).expect("validate --json should produce valid JSON");
+    // ok should be true (warnings don't cause failure).
+    assert_eq!(parsed["ok"], true, "warnings should not cause ok=false");
+    assert!(parsed["warnings"].as_u64().unwrap() > 0, "expected at least one warning");
+    // Should include a warning about inherit_env looking like a secret.
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| {
+            i["severity"] == "warning"
+                && i["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("inherit_env")
+        }),
+        "expected inherit_env warning in issues"
+    );
+}
+
+#[test]
+fn config_validate_duplicate_hosts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\nallow_hosts = [\"api.example.com\", \"api.example.com\"]\nblocked_hosts = [\"evil.com\", \"evil.com\"]\n[secrets]\n[security]\nseccomp = true\n[gate]\nenabled = false\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i["message"].as_str().unwrap_or("").contains("allow_hosts")),
+        "expected duplicate allow_hosts warning"
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|i| i["message"].as_str().unwrap_or("").contains("blocked_hosts")),
+        "expected duplicate blocked_hosts warning"
+    );
+}
+
+#[test]
 fn run_child_exit_code_passthrough() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("insilo.toml");
