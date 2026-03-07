@@ -36,6 +36,8 @@ insilo run -- claude
 |---|---|---|
 | OS | Linux | Landlock requires kernel ≥ 5.13; degrades gracefully on older kernels |
 | Rust toolchain | 1.80 | `rustup` recommended |
+| libkrun + libkrunfw | 1.0+ | Optional — only for `--features vm` microVM mode |
+| /dev/kvm | — | Optional — only for microVM mode |
 
 No root required. `CLONE_NEWUSER` is unprivileged on all modern distros.
 
@@ -48,6 +50,7 @@ Run `insilo doctor` to check your system's compatibility.
 ```bash
 cargo build              # debug build
 cargo build --release    # release build (recommended)
+cargo build --release --features vm  # with libkrun microVM support
 ```
 
 ### Install
@@ -71,7 +74,7 @@ make ci                  # fmt-check + clippy + test
 ## Testing
 
 ```bash
-cargo test               # full suite (475 tests, ~1s)
+cargo test               # full suite (829 tests, ~1s)
 cargo test -p insilo-proxy # proxy/DNS tests only
 cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 ```
@@ -116,6 +119,9 @@ insilo run --config insilo.toml -- opencode  # with a config file
 | `--dry-run` | Show effective config and exit |
 | `--no-seccomp` | Disable seccomp (debugging) |
 | `--no-landlock` | Disable Landlock (debugging) |
+| `--vm` | Run inside a libkrun microVM (requires `--features vm`) |
+| `--vm-cpus N` | vCPU count for microVM (1–16, default 2) |
+| `--vm-ram MIB` | RAM for microVM in MiB (default 512) |
 
 ### `insilo init` — create a config file
 
@@ -248,6 +254,9 @@ enabled = false
 [security]
 seccomp = true
 network_namespace = false
+# vm = true           # run inside libkrun microVM (requires --features vm)
+# vm_vcpus = 2        # vCPU count (1-16)
+# vm_ram_mib = 512    # RAM in MiB
 drop_capabilities = ["CAP_NET_RAW", "CAP_SYS_PTRACE", "CAP_SYS_ADMIN", "CAP_MKNOD"]
 ```
 
@@ -337,6 +346,9 @@ Set `NO_COLOR=1` to disable colored output across all commands.
 **Fork safety:** The tokio runtime starts *after* `fork()`. Landlock and seccomp
 are applied in the single-threaded `pre_exec` window.
 
+With `--vm`, the child calls `krun_start_enter()` instead of `exec()`, replacing
+itself with a KVM microVM that runs the sandboxed command.
+
 ---
 
 ## Network Namespace Isolation
@@ -349,6 +361,36 @@ ignore `HTTP_PROXY`. Requires `CAP_NET_ADMIN`:
 ```bash
 sudo setcap cap_net_admin+ep target/release/insilo
 ```
+
+---
+
+## MicroVM Isolation
+
+Enable with `security.vm = true` (requires `cargo build --features vm`).
+
+Runs the sandboxed command inside a KVM-backed microVM via libkrun. This
+provides hardware-level isolation — a separate kernel and address space — far
+stronger than namespace-based containers.
+
+```bash
+# Install libkrun + libkrunfw (Fedora example)
+sudo dnf install libkrun libkrunfw libkrun-devel
+
+# Build with VM support
+cargo build --release --features vm
+
+# Run with VM isolation
+insilo run --vm -- claude
+insilo run --vm --vm-cpus 4 --vm-ram 1024 -- claude
+```
+
+**How it works:**
+- The workspace is mounted inside the VM via virtiofs
+- Network uses TSI (Transparent Socket Impersonation) — socket syscalls are
+  intercepted and proxied through the VMM to the host
+- The proxy/gate runs on the host (unchanged)
+- When combined with `network_namespace = true`, the VMM process itself is
+  placed in a network namespace for defence-in-depth
 
 ---
 
@@ -377,7 +419,9 @@ insilo/
 │   └── src/
 │       ├── landlock.rs       Landlock filesystem rules
 │       ├── seccomp.rs        seccomp-BPF allowlist
-│       └── namespace.rs      CLONE_NEWUSER|NEWNET + veth + nftables
+│       ├── namespace.rs      CLONE_NEWUSER|NEWNET + uid/gid mapping
+│       ├── netns.rs          veth pairs + nftables DNAT
+│       └── vm.rs             libkrun microVM (feature-gated)
 ├── insilo-proxy/               network control library
 │   └── src/
 │       ├── zone.rs           Zone classification
@@ -400,8 +444,8 @@ insilo/
 
 - **Proxy bypass:** Without `network_namespace = true`, processes can
   open raw TCP sockets bypassing `HTTP_PROXY`. Enable network namespace isolation to close this.
-- **No VM boundary:** Landlock and seccomp share the host kernel. A kernel
-  exploit bypasses both. Future: libkrun microVM isolation.
+- **Shared kernel:** Landlock and seccomp share the host kernel. A
+  kernel exploit bypasses both. Enable `security.vm = true` for full VM isolation.
 - **Confused deputy:** An agent could use legitimate tools to exfiltrate data
   (e.g. encoding secrets in git commit messages to an allowlisted host).
 - **DNS tunneling:** Partially mitigated by the DNS filter; fully mitigated with
@@ -416,4 +460,4 @@ insilo/
 | Sandbox | **Done** | Landlock + seccomp + HTTP proxy (three-zone) + DNS filter + secret substitution |
 | Network namespace | **Done** | `CLONE_NEWUSER\|CLONE_NEWNET` + veth + nftables DNAT |
 | MCP gate | **Done** | MCP gate TUI, TLS MITM on CONNECT, comprehensive CLI |
-| MicroVM | Planned | libkrun microVM for full kernel isolation |
+| MicroVM | **Done** | libkrun microVM for full kernel isolation (`--features vm`) |
