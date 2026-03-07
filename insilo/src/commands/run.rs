@@ -482,6 +482,21 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
+    // ── Pre-flight config warnings ──────────────────────────────────────────
+    if !args.quiet {
+        let issues = crate::commands::config::collect_issues(&cfg);
+        for issue in &issues {
+            match issue.severity {
+                crate::commands::config::Severity::Warning => {
+                    warn!("{}", issue.message);
+                }
+                crate::commands::config::Severity::Error => {
+                    warn!("config error: {}", issue.message);
+                }
+            }
+        }
+    }
+
     // ── Dry-run: print effective config and exit ───────────────────────────
     if args.dry_run {
         // Mask secret values for display.

@@ -986,6 +986,69 @@ fn run_dry_run_shows_env_vars() {
     );
 }
 
+// ── Pre-flight config warnings ───────────────────────────────────────────
+
+#[test]
+fn run_dry_run_shows_config_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    // Secrets but no allow_hosts triggers a warning.
+    std::fs::write(
+        &cfg,
+        "[sandbox]\nworkspace = \".\"\n[secrets]\nMY_KEY = \"test\"\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args([
+            "run",
+            "--dry-run",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--",
+            "echo",
+        ])
+        .env("INSILO_LOG", "warn")
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("secrets are defined") && stderr.contains("allow_hosts is empty"),
+        "dry-run should show config warnings: {stderr}"
+    );
+}
+
+#[test]
+fn run_dry_run_quiet_suppresses_warnings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg,
+        "[sandbox]\nworkspace = \".\"\n[secrets]\nMY_KEY = \"test\"\n",
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args([
+            "run",
+            "--dry-run",
+            "--quiet",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--",
+            "echo",
+        ])
+        .env("INSILO_LOG", "warn")
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // --quiet should suppress the pre-flight warnings.
+    assert!(
+        !stderr.contains("secrets are defined"),
+        "--quiet should suppress config warnings: {stderr}"
+    );
+}
+
 // ── Signal handling ───────────────────────────────────────────────────────
 
 /// Verify that when the child exits due to a signal, the parent reports
