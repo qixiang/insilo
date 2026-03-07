@@ -714,6 +714,17 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
                         entry.split("://").nth(1).unwrap_or(entry).split('/').next().unwrap_or(entry)
                     ),
                 });
+            } else if entry.contains(':') && !entry.starts_with('[') {
+                // Looks like hostname:port — the zone classifier strips ports
+                // from incoming requests, so "api.example.com:443" in the config
+                // would never match.
+                let host_part = entry.split(':').next().unwrap_or(entry);
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "{field} entry {entry:?} contains a port — use the hostname only ({host_part:?}); ports are stripped during zone classification"
+                    ),
+                });
             } else if entry.contains('/') {
                 let host_part = entry.split('/').next().unwrap_or(entry);
                 issues.push(Issue {
@@ -1853,6 +1864,18 @@ mod tests {
             i.severity == Severity::Warning
                 && i.message.contains("contains a path")
                 && i.message.contains("zone2_allow_domains")
+        }));
+    }
+
+    #[test]
+    fn allow_host_with_port_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com:443".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("contains a port")
+                && i.message.contains("api.anthropic.com")
         }));
     }
 
