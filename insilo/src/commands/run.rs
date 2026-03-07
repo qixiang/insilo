@@ -25,7 +25,7 @@ use insilo_sandbox::{
     vm::{enter_vm, VmConfig},
 };
 use tempfile::NamedTempFile;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 // ── MCP gate helpers ──────────────────────────────────────────────────────────
 
@@ -1279,6 +1279,10 @@ fn run_default(
 
     let child = cmd.spawn()?;
 
+    // Ignore SIGINT in the parent so Ctrl+C goes to the child (same
+    // process group) and we stay alive to run cleanup.
+    ignore_sigint();
+
     if let Some(pf) = pid_file {
         if let Err(e) = std::fs::write(pf, child.id().to_string()) {
             warn!("failed to write PID file {:?}: {e}", pf);
@@ -1311,11 +1315,23 @@ fn run_default(
         let child_id = child.id();
         let wait_handle = tokio::task::spawn_blocking(move || child.wait());
 
+        let exit_status_to_code = |status: std::process::ExitStatus| -> i32 {
+            use std::os::unix::process::ExitStatusExt;
+            if let Some(code) = status.code() {
+                code
+            } else if let Some(sig) = status.signal() {
+                debug!(signal = sig, "child killed by signal");
+                128 + sig
+            } else {
+                1
+            }
+        };
+
         if let Some(dur) = timeout {
             tokio::select! {
                 result = wait_handle => {
                     let status = result??;
-                    Ok::<i32, anyhow::Error>(status.code().unwrap_or(1))
+                    Ok::<i32, anyhow::Error>(exit_status_to_code(status))
                 }
                 _ = tokio::time::sleep(dur) => {
                     eprintln!("insilo: --timeout reached, terminating sandbox");
@@ -1325,12 +1341,43 @@ fn run_default(
             }
         } else {
             let status = wait_handle.await??;
-            Ok(status.code().unwrap_or(1))
+            Ok(exit_status_to_code(status))
         }
     })?;
 
     drop(ca_file);
     Ok(exit_code)
+}
+
+/// Ignore SIGINT in the parent process so Ctrl+C doesn't kill us before cleanup.
+///
+/// The child process (in the same process group in default mode, or forwarded
+/// in namespace/microVM mode) still receives the signal.  When the child exits, waitpid()
+/// returns and the parent runs cleanup (exit summary, MCP guard drop, PID file
+/// removal) before exiting with the child's exit code.
+fn ignore_sigint() {
+    unsafe {
+        nix::libc::signal(nix::libc::SIGINT, nix::libc::SIG_IGN);
+    }
+    debug!("SIGINT ignored in parent (child handles Ctrl+C)");
+}
+
+/// Convert a nix `WaitStatus` to an exit code.
+///
+/// - Normal exit: use the exit code directly.
+/// - Killed by signal: return 128 + signal number (standard Unix convention).
+fn wait_status_to_code(status: nix::sys::wait::WaitStatus) -> i32 {
+    match status {
+        nix::sys::wait::WaitStatus::Exited(_, code) => code,
+        nix::sys::wait::WaitStatus::Signaled(_, sig, _) => {
+            debug!(signal = ?sig, "child killed by signal");
+            128 + sig as i32
+        }
+        other => {
+            warn!(status = ?other, "unexpected child wait status");
+            1
+        }
+    }
 }
 
 /// Send SIGTERM to a child process, wait 5 seconds, then SIGKILL if still alive.
@@ -1478,6 +1525,10 @@ fn run_with_namespace(
         } => {
             let child_pid = child_pid_nix.as_raw() as u32;
 
+            // Ignore SIGINT in the parent so Ctrl+C goes to the child and
+            // we stay alive to run cleanup (exit summary, MCP guard, PID file).
+            ignore_sigint();
+
             if let Some(pf) = pid_file {
                 if let Err(e) = std::fs::write(pf, child_pid.to_string()) {
                     warn!("failed to write PID file {:?}: {e}", pf);
@@ -1538,20 +1589,6 @@ fn run_with_namespace(
                 let wait_handle = tokio::task::spawn_blocking(move || {
                     nix::sys::wait::waitpid(child_pid_nix, None)
                 });
-
-                let wait_status_to_code = |status| -> i32 {
-                    match status {
-                        nix::sys::wait::WaitStatus::Exited(_, code) => code,
-                        nix::sys::wait::WaitStatus::Signaled(_, sig, _) => {
-                            warn!(signal = ?sig, "child killed by signal");
-                            1
-                        }
-                        other => {
-                            warn!(status = ?other, "unexpected child wait status");
-                            1
-                        }
-                    }
-                };
 
                 if let Some(dur) = timeout {
                     tokio::select! {
@@ -1723,6 +1760,10 @@ fn run_with_vm(
         } => {
             let child_pid = child_pid_nix.as_raw() as u32;
 
+            // Ignore SIGINT in the parent so Ctrl+C goes to the child and
+            // we stay alive to run cleanup.
+            ignore_sigint();
+
             if let Some(pf) = pid_file {
                 if let Err(e) = std::fs::write(pf, child_pid.to_string()) {
                     warn!("failed to write PID file {:?}: {e}", pf);
@@ -1778,20 +1819,6 @@ fn run_with_vm(
                 let wait_handle = tokio::task::spawn_blocking(move || {
                     nix::sys::wait::waitpid(child_pid_nix, None)
                 });
-
-                let wait_status_to_code = |status| -> i32 {
-                    match status {
-                        nix::sys::wait::WaitStatus::Exited(_, code) => code,
-                        nix::sys::wait::WaitStatus::Signaled(_, sig, _) => {
-                            warn!(signal = ?sig, "VM child killed by signal");
-                            1
-                        }
-                        other => {
-                            warn!(status = ?other, "unexpected VM child wait status");
-                            1
-                        }
-                    }
-                };
 
                 if let Some(dur) = timeout {
                     tokio::select! {
@@ -2656,5 +2683,53 @@ mod tests {
         };
         let code = run(args);
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn wait_status_exited_returns_code() {
+        use nix::sys::wait::WaitStatus;
+        use nix::unistd::Pid;
+        assert_eq!(
+            wait_status_to_code(WaitStatus::Exited(Pid::from_raw(1), 0)),
+            0
+        );
+        assert_eq!(
+            wait_status_to_code(WaitStatus::Exited(Pid::from_raw(1), 42)),
+            42
+        );
+    }
+
+    #[test]
+    fn wait_status_signaled_returns_128_plus_signal() {
+        use nix::sys::signal::Signal;
+        use nix::sys::wait::WaitStatus;
+        use nix::unistd::Pid;
+        // SIGINT = 2 → 128 + 2 = 130
+        assert_eq!(
+            wait_status_to_code(WaitStatus::Signaled(
+                Pid::from_raw(1),
+                Signal::SIGINT,
+                false
+            )),
+            130,
+        );
+        // SIGTERM = 15 → 128 + 15 = 143
+        assert_eq!(
+            wait_status_to_code(WaitStatus::Signaled(
+                Pid::from_raw(1),
+                Signal::SIGTERM,
+                false
+            )),
+            143,
+        );
+        // SIGKILL = 9 → 128 + 9 = 137
+        assert_eq!(
+            wait_status_to_code(WaitStatus::Signaled(
+                Pid::from_raw(1),
+                Signal::SIGKILL,
+                false
+            )),
+            137,
+        );
     }
 }
