@@ -503,6 +503,18 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Warn about inherit_env variables that are not set in the host environment.
+    for var in &cfg.sandbox.inherit_env {
+        if std::env::var(var).is_err() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "sandbox.inherit_env includes {var:?} but it is not set in the current environment"
+                ),
+            });
+        }
+    }
+
     // Inheriting secret-like env vars bypasses the proxy substitution model.
     const SENSITIVE_PATTERNS: &[&str] = &["_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "_CREDENTIAL"];
     for var in &cfg.sandbox.inherit_env {
@@ -1680,6 +1692,32 @@ mod tests {
                 && i.message.contains("ANTHROPIC_API_KEY")
                 && i.message.contains("[secrets]")
         }));
+    }
+
+    #[test]
+    fn inherit_env_unset_var_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.inherit_env = vec!["INSILO_TEST_DEFINITELY_UNSET_INHERIT_XYZ".into()];
+        std::env::remove_var("INSILO_TEST_DEFINITELY_UNSET_INHERIT_XYZ");
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("INSILO_TEST_DEFINITELY_UNSET_INHERIT_XYZ")
+                && i.message.contains("not set")
+        }));
+    }
+
+    #[test]
+    fn inherit_env_set_var_no_unset_warning() {
+        let mut cfg = base_cfg();
+        std::env::set_var("INSILO_TEST_SET_INHERIT_VAR", "value");
+        cfg.sandbox.inherit_env = vec!["INSILO_TEST_SET_INHERIT_VAR".into()];
+        let issues = collect_issues(&cfg);
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("INSILO_TEST_SET_INHERIT_VAR")
+                && i.message.contains("not set")));
+        std::env::remove_var("INSILO_TEST_SET_INHERIT_VAR");
     }
 
     #[test]
