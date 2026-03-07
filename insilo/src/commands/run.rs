@@ -1110,7 +1110,11 @@ fn print_startup_banner(
     } else {
         off.as_str()
     };
-    let sc_str = if cfg.security.seccomp {
+    let sc_str = if cfg.security.vm {
+        // In VM mode, seccomp is not applied to the VMM process — the VM
+        // itself provides kernel-level isolation.
+        dim
+    } else if cfg.security.seccomp {
         on.as_str()
     } else {
         off.as_str()
