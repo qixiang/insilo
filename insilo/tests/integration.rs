@@ -175,6 +175,31 @@ fn config_explain_default() {
     assert!(stdout.contains("Network"));
 }
 
+#[test]
+fn config_explain_with_session_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\nname = \"test-session\"\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["config", "explain", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("test-session"),
+        "explain should show session name"
+    );
+}
+
 // ── insilo config check-host ──────────────────────────────────────────────────
 
 #[test]
@@ -400,6 +425,53 @@ fn clean_dry_run_empty_dir() {
         .output()
         .expect("failed to run insilo");
     assert!(output.status.success());
+}
+
+#[test]
+fn clean_removes_runtime_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Create runtime files that clean should remove.
+    std::fs::write(tmp.path().join("insilo-proxy.jsonl"), "log line\n").unwrap();
+    std::fs::write(tmp.path().join("insilo-gate.jsonl"), "gate line\n").unwrap();
+    std::fs::write(tmp.path().join(".mcp.json"), "{}").unwrap();
+    // Also create a file that should NOT be removed.
+    std::fs::write(tmp.path().join("insilo.toml"), "[sandbox]\nworkspace = \".\"").unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["clean", "--workspace"])
+        .arg(tmp.path())
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+
+    // Runtime files should be gone.
+    assert!(!tmp.path().join("insilo-proxy.jsonl").exists());
+    assert!(!tmp.path().join("insilo-gate.jsonl").exists());
+    assert!(!tmp.path().join(".mcp.json").exists());
+    // Config should be preserved.
+    assert!(tmp.path().join("insilo.toml").exists());
+}
+
+#[test]
+fn clean_dry_run_preserves_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("insilo-proxy.jsonl"), "log\n").unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["clean", "--dry-run", "--workspace"])
+        .arg(tmp.path())
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+
+    // File should still exist after dry-run.
+    assert!(tmp.path().join("insilo-proxy.jsonl").exists());
+    // Stderr should mention "would remove".
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("would remove"),
+        "dry-run should say 'would remove'"
+    );
 }
 
 // ── insilo completions ────────────────────────────────────────────────────────
