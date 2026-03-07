@@ -770,6 +770,36 @@ fn run_dry_run_shows_config_source_defaults() {
     );
 }
 
+// ── --dry-run with --no-landlock / --no-seccomp ──────────────────────────
+
+#[test]
+fn run_dry_run_shows_no_landlock() {
+    let output = Command::new(insilo_bin())
+        .args(["run", "--dry-run", "--no-landlock", "--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Landlock: disabled"),
+        "dry-run should show Landlock disabled: {stderr}"
+    );
+}
+
+#[test]
+fn run_dry_run_shows_no_seccomp() {
+    let output = Command::new(insilo_bin())
+        .args(["run", "--dry-run", "--no-seccomp", "--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Seccomp: disabled"),
+        "dry-run should show Seccomp disabled: {stderr}"
+    );
+}
+
 // ── --network-namespace flag ──────────────────────────────────────────────
 
 #[test]

@@ -508,6 +508,12 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         } else if let Some(ref t) = display_cfg.sandbox.timeout {
             eprintln!("# Timeout: {t} (from config)");
         }
+        if args.no_landlock {
+            eprintln!("# Landlock: disabled (--no-landlock)");
+        }
+        if args.no_seccomp {
+            eprintln!("# Seccomp: disabled (--no-seccomp)");
+        }
         eprintln!();
         print!("{}", display_cfg.to_toml());
 
