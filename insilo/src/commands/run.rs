@@ -516,8 +516,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         eprintln!("# Environment variables set on child:");
         eprintln!("#   HTTP_PROXY=http://127.0.0.1:<port>");
         eprintln!("#   HTTPS_PROXY=http://127.0.0.1:<port>");
+        eprintln!("#   http_proxy=http://127.0.0.1:<port>");
+        eprintln!("#   https_proxy=http://127.0.0.1:<port>");
         eprintln!("#   SSL_CERT_FILE=<ephemeral CA cert>");
         eprintln!("#   NODE_EXTRA_CA_CERTS=<ephemeral CA cert>");
+        eprintln!("#   REQUESTS_CA_BUNDLE=<ephemeral CA cert>");
         if !cfg.secrets.is_empty() {
             for key in cfg.secrets.keys() {
                 eprintln!("#   {key}=sk-placeholder-{key}");

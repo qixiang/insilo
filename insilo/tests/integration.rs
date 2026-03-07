@@ -816,6 +816,62 @@ fn run_vm_without_feature_shows_error() {
     );
 }
 
+// ── --dry-run environment variables ───────────────────────────────────────
+
+#[test]
+fn run_dry_run_shows_env_vars() {
+    let output = Command::new(insilo_bin())
+        .args([
+            "run",
+            "--dry-run",
+            "--secret",
+            "MY_API_KEY=hidden",
+            "--env",
+            "FOO=bar",
+            "--inherit-env",
+            "PATH",
+            "--",
+            "echo",
+        ])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Proxy env vars
+    assert!(
+        stderr.contains("HTTP_PROXY"),
+        "dry-run should show HTTP_PROXY: {stderr}"
+    );
+    assert!(
+        stderr.contains("HTTPS_PROXY"),
+        "dry-run should show HTTPS_PROXY: {stderr}"
+    );
+    assert!(
+        stderr.contains("SSL_CERT_FILE"),
+        "dry-run should show SSL_CERT_FILE: {stderr}"
+    );
+    // Secret placeholder
+    assert!(
+        stderr.contains("MY_API_KEY=sk-placeholder-MY_API_KEY"),
+        "dry-run should show secret placeholder: {stderr}"
+    );
+    // Real secret value must NOT appear
+    assert!(
+        !stderr.contains("hidden"),
+        "dry-run must not leak secret value: {stderr}"
+    );
+    // --env pass-through
+    assert!(
+        stderr.contains("FOO=bar"),
+        "dry-run should show --env values: {stderr}"
+    );
+    // --inherit-env
+    assert!(
+        stderr.contains("PATH=") && stderr.contains("(inherited)"),
+        "dry-run should show inherited env vars: {stderr}"
+    );
+}
+
 // ── Signal handling ───────────────────────────────────────────────────────
 
 /// Verify that when the child exits due to a signal, the parent reports

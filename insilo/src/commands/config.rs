@@ -666,6 +666,19 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // zone2_allow_domains entries that also appear in allow_hosts are Zone 1 — the zone2 entry has no effect.
+    for domain in &cfg.network.zone2_allow_domains {
+        let d_lower = domain.to_ascii_lowercase();
+        if allow_lower.contains(&d_lower) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "{domain:?} is in both network.allow_hosts (Zone 1) and network.zone2_allow_domains — Zone 1 takes priority, the zone2 entry has no effect"
+                ),
+            });
+        }
+    }
+
     // Secrets defined but no Zone 1 hosts means secrets can never be injected.
     if !cfg.secrets.is_empty() && cfg.network.allow_hosts.is_empty() {
         issues.push(Issue {
@@ -1350,6 +1363,30 @@ mod tests {
         std::fs::write(&cfg_path, Config::default_config().to_toml()).unwrap();
         let result = explain(Some(&cfg_path));
         assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn zone2_allow_domain_also_in_allow_hosts_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone2_allow_domains = vec!["api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("zone2_allow_domains")
+                && i.message.contains("Zone 1")
+        }));
+    }
+
+    #[test]
+    fn zone2_allow_domain_not_in_allow_hosts_is_ok() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone2_allow_domains = vec!["docs.python.org".into()];
+        let issues = collect_issues(&cfg);
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("zone2_allow_domains")));
     }
 
     #[test]
