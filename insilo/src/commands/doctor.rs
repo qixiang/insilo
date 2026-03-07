@@ -119,8 +119,11 @@ pub fn collect_checks(config_path: Option<&PathBuf>) -> Vec<Check> {
     checks.push(check_gate_binary());
     checks.push(check_kvm());
 
+    // Check workspace from explicit config, auto-discovered config, or INSILO_CONFIG.
     if let Some(path) = config_path {
         checks.push(check_workspace(path));
+    } else if let Some(found) = crate::config::find_config() {
+        checks.push(check_workspace(&found));
     }
 
     checks

@@ -647,30 +647,44 @@ mod tests {
             .contains("/tmp/insilo.toml"));
     }
 
+    /// Mutex to serialize tests that mutate global state (cwd, env vars).
+    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn find_config_from_subdir() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("insilo.toml");
         std::fs::write(&cfg, "[sandbox]\nworkspace = \".\"\n").unwrap();
         let subdir = tmp.path().join("a").join("b").join("c");
         std::fs::create_dir_all(&subdir).unwrap();
 
-        // Temporarily change directory to the subdir.
-        let orig = std::env::current_dir().unwrap();
+        // Clear INSILO_CONFIG to test directory walk only.
+        let orig_env = std::env::var("INSILO_CONFIG").ok();
+        std::env::remove_var("INSILO_CONFIG");
+
+        let orig_cwd = std::env::current_dir().unwrap();
         std::env::set_current_dir(&subdir).unwrap();
         let found = find_config();
-        std::env::set_current_dir(orig).unwrap();
+        std::env::set_current_dir(orig_cwd).unwrap();
+
+        // Restore INSILO_CONFIG.
+        if let Some(v) = orig_env {
+            std::env::set_var("INSILO_CONFIG", v);
+        }
 
         assert_eq!(found, Some(cfg));
     }
 
     #[test]
     fn find_config_via_env_var() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("custom.toml");
         std::fs::write(&cfg, "[sandbox]\nworkspace = \".\"\n").unwrap();
 
-        // Set INSILO_CONFIG to the custom path, then find_config should return it.
         let orig = std::env::var("INSILO_CONFIG").ok();
         std::env::set_var("INSILO_CONFIG", &cfg);
         let found = find_config();
