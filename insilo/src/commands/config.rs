@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use crate::{cli::ConfigSubcommand, config::Config};
+use crate::{
+    cli::ConfigSubcommand,
+    config::{Config, ConfigSource},
+};
 
 pub fn config(sub: ConfigSubcommand) -> i32 {
     match sub {
@@ -12,8 +15,8 @@ pub fn config(sub: ConfigSubcommand) -> i32 {
 }
 
 fn diff(path: Option<&PathBuf>) -> i32 {
-    let cfg = match Config::load(path) {
-        Ok(c) => c,
+    let (cfg, source) = match Config::load_with_source(path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("insilo: {e}");
             return 1;
@@ -25,7 +28,15 @@ fn diff(path: Option<&PathBuf>) -> i32 {
     let def_toml = defaults.to_toml();
 
     if cfg_toml == def_toml {
-        eprintln!("insilo: config matches defaults — no differences");
+        match &source {
+            ConfigSource::Defaults => {
+                eprintln!("insilo: config matches defaults — no differences")
+            }
+            _ => eprintln!(
+                "insilo: config matches defaults — no differences ({})",
+                source
+            ),
+        }
         return 0;
     }
 
@@ -290,8 +301,8 @@ pub struct Issue {
 }
 
 fn validate(path: Option<&PathBuf>) -> i32 {
-    let cfg = match Config::load(path) {
-        Ok(c) => c,
+    let (cfg, source) = match Config::load_with_source(path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("insilo: {e}");
             return 1;
@@ -301,7 +312,10 @@ fn validate(path: Option<&PathBuf>) -> i32 {
     let issues = collect_issues(&cfg);
 
     if issues.is_empty() {
-        eprintln!("insilo: config OK — no issues found");
+        match &source {
+            ConfigSource::Defaults => eprintln!("insilo: config OK — no issues found (defaults)"),
+            _ => eprintln!("insilo: config OK — no issues found ({})", source),
+        }
         return 0;
     }
 
