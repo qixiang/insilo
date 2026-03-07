@@ -752,31 +752,7 @@ fn fmt_duration(secs: u64) -> String {
 }
 
 fn fmt_unix_secs(ts: u64) -> String {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-    let dt = UNIX_EPOCH + Duration::from_secs(ts);
-    // Format as local time HH:MM:SS.
-    let elapsed = dt.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let secs_in_day = elapsed % 86400;
-    // Approximate local offset: use chrono-free approach (just UTC for now).
-    let h = secs_in_day / 3600;
-    let m = (secs_in_day % 3600) / 60;
-    let s = secs_in_day % 60;
-
-    // Include date if not today.
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let today_day = now / 86400;
-    let entry_day = elapsed / 86400;
-    if today_day == entry_day {
-        format!("{h:02}:{m:02}:{s:02}")
-    } else {
-        // Days since epoch → simple YYYY-MM-DD approximation not worth adding chrono for.
-        // Just show days-ago.
-        let days_ago = today_day.saturating_sub(entry_day);
-        format!("-{days_ago}d {h:02}:{m:02}:{s:02}")
-    }
+    super::time_fmt::fmt_unix_secs_short(ts)
 }
 
 #[cfg(test)]
