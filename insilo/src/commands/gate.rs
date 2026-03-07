@@ -16,6 +16,7 @@ pub fn gate(args: GateArgs) -> i32 {
             json,
             count,
         } => {
+            let workspace = crate::config::resolve_workspace(&workspace);
             let since_threshold = since.as_deref().and_then(parse_since_threshold);
             cmd_log(
                 workspace,
@@ -33,6 +34,7 @@ pub fn gate(args: GateArgs) -> i32 {
             since,
             json,
         } => {
+            let workspace = crate::config::resolve_workspace(&workspace);
             let since_threshold = since.as_deref().and_then(parse_since_threshold);
             cmd_stats(workspace, since_threshold, json)
         }

@@ -310,6 +310,27 @@ pub fn find_config() -> Option<PathBuf> {
     }
 }
 
+/// Resolve a workspace path for log/clean/proxy/gate commands.
+///
+/// When the user passes `--workspace .` (the default), this function
+/// tries to auto-discover `insilo.toml` and use its `sandbox.workspace`.
+/// If the user passed an explicit non-`.` workspace or no config is
+/// found, the original path is returned unchanged.
+pub fn resolve_workspace(ws: &std::path::Path) -> PathBuf {
+    // Only auto-resolve when the user hasn't specified a custom workspace.
+    if ws != std::path::Path::new(".") {
+        return ws.to_path_buf();
+    }
+    if let Some(config_path) = find_config() {
+        if let Ok(cfg) = Config::load(Some(&config_path)) {
+            if cfg.sandbox.workspace != std::path::Path::new(".") {
+                return cfg.sandbox.workspace;
+            }
+        }
+    }
+    ws.to_path_buf()
+}
+
 impl Config {
     /// Load config from a file, falling back to built-in defaults.
     pub fn load(path: Option<&PathBuf>) -> anyhow::Result<Self> {
@@ -694,5 +715,30 @@ mod tests {
         }
 
         assert_eq!(found, Some(cfg));
+    }
+
+    #[test]
+    fn resolve_workspace_explicit_path_unchanged() {
+        let ws = PathBuf::from("/tmp/my-workspace");
+        assert_eq!(resolve_workspace(&ws), ws);
+    }
+
+    #[test]
+    fn resolve_workspace_dot_without_config_stays_dot() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+        let orig = std::env::var("INSILO_CONFIG").ok();
+        std::env::remove_var("INSILO_CONFIG");
+
+        // Run from a temp dir with no insilo.toml in ancestors
+        let tmp = tempfile::tempdir().unwrap();
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(tmp.path()).unwrap();
+
+        let result = resolve_workspace(std::path::Path::new("."));
+        std::env::set_current_dir(prev).unwrap();
+        if let Some(v) = orig {
+            std::env::set_var("INSILO_CONFIG", v);
+        }
+        assert_eq!(result, PathBuf::from("."));
     }
 }

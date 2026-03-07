@@ -5,10 +5,8 @@ use crate::cli::CleanArgs;
 const RUNTIME_FILES: &[&str] = &["insilo-proxy.jsonl", "insilo-gate.jsonl", ".mcp.json"];
 
 pub fn clean(args: CleanArgs) -> i32 {
-    let ws = args
-        .workspace
-        .canonicalize()
-        .unwrap_or_else(|_| args.workspace.clone());
+    let resolved = crate::config::resolve_workspace(&args.workspace);
+    let ws = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
 
     let mut removed = 0usize;
     for name in RUNTIME_FILES {

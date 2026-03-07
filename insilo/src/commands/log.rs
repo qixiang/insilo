@@ -5,6 +5,7 @@ use std::{io::Write, path::PathBuf, thread, time::Duration};
 use crate::cli::LogArgs;
 
 pub fn log(args: LogArgs) -> i32 {
+    let workspace = crate::config::resolve_workspace(&args.workspace);
     let since_threshold = args
         .since
         .as_deref()
@@ -16,10 +17,10 @@ pub fn log(args: LogArgs) -> i32 {
         grep: args.grep,
     };
     if args.timeline {
-        return cmd_timeline(args.workspace, args.source, filter, since_threshold);
+        return cmd_timeline(workspace, args.source, filter, since_threshold);
     }
     cmd_log(
-        args.workspace,
+        workspace,
         args.last,
         args.source,
         filter,
