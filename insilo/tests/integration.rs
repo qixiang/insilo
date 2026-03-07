@@ -727,6 +727,49 @@ fn run_dry_run_masks_multiple_secrets() {
     assert!(stdout.contains("KEY2"));
 }
 
+// ── --dry-run config source ──────────────────────────────────────────────
+
+#[test]
+fn run_dry_run_shows_config_source_explicit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("insilo.toml");
+    std::fs::write(&cfg, "[sandbox]\nworkspace = \".\"\n").unwrap();
+    let output = Command::new(insilo_bin())
+        .args(["run", "--dry-run", "--config"])
+        .arg(&cfg)
+        .args(["--", "echo"])
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("# Config:") && stderr.contains("insilo.toml"),
+        "dry-run should show config source: {stderr}"
+    );
+    // Explicit config should NOT say "auto-discovered"
+    assert!(
+        !stderr.contains("auto-discovered"),
+        "explicit config should not say auto-discovered: {stderr}"
+    );
+}
+
+#[test]
+fn run_dry_run_shows_config_source_defaults() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Run from a directory with no insilo.toml
+    let output = Command::new(insilo_bin())
+        .args(["run", "--dry-run", "--", "echo"])
+        .current_dir(tmp.path())
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("defaults"),
+        "dry-run with no config should mention defaults: {stderr}"
+    );
+}
+
 // ── --network-namespace flag ──────────────────────────────────────────────
 
 #[test]
