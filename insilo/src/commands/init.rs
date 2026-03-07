@@ -47,6 +47,9 @@ enabled = true
 [security]
 seccomp = true
 network_namespace = false
+# vm = true             # run inside KVM microVM (requires --features vm)
+# vm_vcpus = 2
+# vm_ram_mib = 512
 drop_capabilities = [
     "CAP_NET_RAW",
     "CAP_SYS_PTRACE",
@@ -81,6 +84,9 @@ enabled = false
 [security]
 seccomp = true
 network_namespace = false
+# vm = true             # run inside KVM microVM (requires --features vm)
+# vm_vcpus = 2
+# vm_ram_mib = 512
 drop_capabilities = [
     "CAP_NET_RAW",
     "CAP_SYS_PTRACE",
@@ -116,6 +122,9 @@ enabled = false
 [security]
 seccomp = true
 network_namespace = false
+# vm = true             # run inside KVM microVM (requires --features vm)
+# vm_vcpus = 2
+# vm_ram_mib = 512
 drop_capabilities = [
     "CAP_NET_RAW",
     "CAP_SYS_PTRACE",

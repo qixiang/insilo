@@ -74,6 +74,11 @@ seccomp = true
 # Requires CAP_NET_ADMIN on the host (or: sudo setcap cap_net_admin+ep insilo).
 # Set to true to force ALL child traffic through the proxy via nftables DNAT.
 network_namespace = false
+# Run the sandboxed command inside a KVM microVM.
+# Requires: cargo build --features vm, /dev/kvm accessible, libkrun + libkrunfw.
+# vm = true
+# vm_vcpus = 2          # virtual CPUs (1-16, default 2)
+# vm_ram_mib = 512      # RAM in MiB (default 512)
 drop_capabilities = [
     "CAP_NET_RAW",
     "CAP_SYS_PTRACE",
