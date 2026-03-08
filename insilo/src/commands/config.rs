@@ -852,6 +852,33 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // When allowed_tools is set, auto_approve/auto_deny rules for tools not in
+    // the allowlist are dead code — the tool is blocked before rules are checked.
+    if !cfg.gate.allowed_tools.is_empty() {
+        for (i, rule) in cfg.gate.auto_approve.iter().enumerate() {
+            if !cfg.gate.allowed_tools.iter().any(|t| t == &rule.action) {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "gate.auto_approve[{i}].action {:?} is not in gate.allowed_tools — the tool is blocked before auto-approve is checked",
+                        rule.action
+                    ),
+                });
+            }
+        }
+        for (i, rule) in cfg.gate.auto_deny.iter().enumerate() {
+            if !cfg.gate.allowed_tools.iter().any(|t| t == &rule.action) {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "gate.auto_deny[{i}].action {:?} is not in gate.allowed_tools — the tool is blocked before auto-deny is checked",
+                        rule.action
+                    ),
+                });
+            }
+        }
+    }
+
     // Gate settings have no effect when gate is disabled.
     if !cfg.gate.enabled {
         if !cfg.gate.allowed_tools.is_empty() {
@@ -1783,6 +1810,76 @@ mod tests {
                 .iter()
                 .any(|i| i.message.contains("allowed_tools") && i.message.contains("glob")),
             "plain allowed_tools should not warn about globs"
+        );
+    }
+
+    #[test]
+    fn auto_approve_not_in_allowed_tools_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.allowed_tools = vec!["bash".into(), "read_file".into()];
+        cfg.gate.auto_approve = vec![
+            GateAutoApproveRule {
+                action: "read_file".into(),
+                pattern: None,
+            },
+            GateAutoApproveRule {
+                action: "write_file".into(), // not in allowed_tools
+                pattern: None,
+            },
+        ];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.severity == Severity::Warning
+                && i.message.contains("auto_approve")
+                && i.message.contains("write_file")
+                && i.message.contains("allowed_tools")),
+            "auto_approve for non-allowed tool should warn: {issues:?}"
+        );
+        // read_file IS in allowed_tools — no warning for it.
+        assert!(
+            !issues.iter().any(|i| i.message.contains("auto_approve")
+                && i.message.contains("read_file")
+                && i.message.contains("allowed_tools")),
+            "auto_approve for allowed tool should not warn"
+        );
+    }
+
+    #[test]
+    fn auto_deny_not_in_allowed_tools_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.allowed_tools = vec!["bash".into()];
+        cfg.gate.auto_deny = vec![GateAutoApproveRule {
+            action: "file_delete".into(), // not in allowed_tools
+            pattern: None,
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.severity == Severity::Warning
+                && i.message.contains("auto_deny")
+                && i.message.contains("file_delete")
+                && i.message.contains("allowed_tools")),
+            "auto_deny for non-allowed tool should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn auto_rules_in_allowed_tools_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.allowed_tools = vec!["bash".into(), "read_file".into()];
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "read_file".into(),
+            pattern: None,
+        }];
+        cfg.gate.auto_deny = vec![GateAutoApproveRule {
+            action: "bash".into(),
+            pattern: Some("rm -rf".into()),
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("not in gate.allowed_tools")),
+            "all rules match allowed_tools — no warning expected"
         );
     }
 
