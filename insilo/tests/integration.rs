@@ -1630,3 +1630,42 @@ fn config_validate_zone1_path_rule_missing_leading_slash() {
         "expected warning about path not starting with /"
     );
 }
+
+#[test]
+fn config_validate_json_includes_config_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[secrets]\n[security]\nseccomp = true\n[gate]\nenabled = false\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    // Must include config_source and config_source_type fields.
+    assert!(
+        parsed["config_source"].is_string(),
+        "expected config_source in JSON output"
+    );
+    assert_eq!(
+        parsed["config_source_type"], "explicit",
+        "expected config_source_type to be 'explicit'"
+    );
+    assert!(
+        parsed["config_source"]
+            .as_str()
+            .unwrap()
+            .contains("insilo.toml"),
+        "expected config_source to contain the config file path"
+    );
+}

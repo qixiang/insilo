@@ -377,10 +377,15 @@ fn validate(path: Option<&PathBuf>, json: bool) -> i32 {
         Ok(r) => r,
         Err(e) => {
             if json {
+                let source_str = path
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
                 let obj = serde_json::json!({
                     "ok": false,
                     "errors": 1,
                     "warnings": 0,
+                    "config_source": source_str,
+                    "config_source_type": if path.is_some() { "explicit" } else { "unknown" },
                     "issues": [{"severity": "error", "message": e.to_string()}],
                 });
                 println!("{}", serde_json::to_string(&obj).unwrap());
@@ -415,10 +420,22 @@ fn validate(path: Option<&PathBuf>, json: bool) -> i32 {
                 })
             })
             .collect();
+        let source_str = match &source {
+            ConfigSource::Defaults => "defaults".to_string(),
+            ConfigSource::Explicit(p) => p.display().to_string(),
+            ConfigSource::Discovered(p) => p.display().to_string(),
+        };
+        let source_type = match &source {
+            ConfigSource::Defaults => "defaults",
+            ConfigSource::Explicit(_) => "explicit",
+            ConfigSource::Discovered(_) => "discovered",
+        };
         let obj = serde_json::json!({
             "ok": !has_error,
             "errors": errors,
             "warnings": warnings,
+            "config_source": source_str,
+            "config_source_type": source_type,
             "issues": items,
         });
         println!("{}", serde_json::to_string(&obj).unwrap());
