@@ -1319,6 +1319,36 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Empty secret values would inject an empty string into the Authorization header.
+    for (key, val) in &cfg.secrets {
+        if val.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "secrets.{key} has an empty value — the proxy will inject an empty string into requests"
+                ),
+            });
+        }
+    }
+
+    // Secret keys must be valid environment variable names (the placeholder is
+    // passed as NAME=sk-placeholder-NAME in the child env).
+    for key in cfg.secrets.keys() {
+        if key.is_empty() {
+            issues.push(Issue {
+                severity: Severity::Error,
+                message: "secrets contains an empty key".into(),
+            });
+        } else if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "secrets key {key:?} contains characters other than [A-Za-z0-9_] — it may not work as an environment variable name"
+                ),
+            });
+        }
+    }
+
     // zone2_allow_domains entries that match allow_hosts (exact or subdomain)
     // are Zone 1 at runtime — the zone2 entry has no effect.
     for domain in &cfg.network.zone2_allow_domains {
@@ -2618,6 +2648,61 @@ mod tests {
             .iter()
             .any(|i| i.message.contains("INSILO_TEST_SET_VAR")));
         std::env::remove_var("INSILO_TEST_SET_VAR");
+    }
+
+    #[test]
+    fn empty_secret_value_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        cfg.secrets.insert("API_KEY".into(), "".into());
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("API_KEY") && i.message.contains("empty value")),
+            "empty secret value should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn non_empty_secret_value_no_empty_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        cfg.secrets.insert("API_KEY".into(), "sk-real-key".into());
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues.iter().any(|i| i.message.contains("empty value")),
+            "non-empty secret should not warn about empty value: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn secret_key_with_special_chars_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        cfg.secrets.insert("my-api.key".into(), "value".into());
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("my-api.key")
+                    && i.message.contains("environment variable")),
+            "secret key with special chars should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn secret_key_alphanumeric_underscore_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        cfg.secrets.insert("API_KEY_123".into(), "value".into());
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("environment variable")),
+            "valid secret key should not warn: {issues:?}"
+        );
     }
 
     #[test]
