@@ -547,7 +547,15 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     // read_only_paths that are already in the Landlock default read-only set
     // (/usr, /lib, /lib64, /etc, /proc, /dev, /tmp, /run) are redundant.
     const DEFAULT_RO: &[&str] = &[
-        "/usr", "/lib", "/lib64", "/etc", "/proc", "/dev", "/tmp", "/run",
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/etc",
+        "/proc",
+        "/dev",
+        "/tmp",
+        "/run",
+        "/sys/kernel/mm/transparent_hugepage",
     ];
     for (i, p) in cfg.sandbox.read_only_paths.iter().enumerate() {
         let p_str = p.to_string_lossy();
@@ -3358,6 +3366,19 @@ mod tests {
     fn read_only_subdir_of_default_path_is_redundant() {
         let mut cfg = base_cfg();
         cfg.sandbox.read_only_paths = vec![PathBuf::from("/usr/share/man")];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("read_only_paths")
+                && i.message.contains("redundant")
+        }));
+    }
+
+    #[test]
+    fn read_only_transparent_hugepage_is_redundant() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.read_only_paths =
+            vec![PathBuf::from("/sys/kernel/mm/transparent_hugepage")];
         let issues = collect_issues(&cfg);
         assert!(issues.iter().any(|i| {
             i.severity == Severity::Warning
