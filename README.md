@@ -286,6 +286,7 @@ Zone 3  private / internal IPs   → always blocked (403)
 - CGNAT: `100.64.0.0/10` (RFC 6598 shared address space)
 - Link-local: `169.254.0.0/16` (includes AWS metadata endpoint)
 - IPv6 link-local: `fe80::/10`, unique-local: `fc00::/7`
+- IPv4-mapped IPv6: `::ffff:x.y.z.w` (checked against all IPv4 rules above)
 - Names: `localhost`, `*.localhost`, `*.local`, `*.internal`
 
 ---
