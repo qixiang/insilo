@@ -998,6 +998,14 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         } else {
             seen_caps.push(cap);
         }
+        if !cap.starts_with("CAP_") {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "security.drop_capabilities entry {cap:?} does not start with \"CAP_\" — Linux capabilities use names like CAP_NET_RAW, CAP_SYS_ADMIN, etc."
+                ),
+            });
+        }
     }
 
     issues
@@ -1255,6 +1263,28 @@ mod tests {
         assert!(issues
             .iter()
             .any(|i| i.severity == Severity::Warning && i.message.contains("allow_hosts")));
+    }
+
+    #[test]
+    fn capability_without_cap_prefix_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.security.drop_capabilities = vec!["NET_RAW".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("NET_RAW")
+                && i.message.contains("CAP_")
+        }));
+    }
+
+    #[test]
+    fn capability_with_cap_prefix_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.security.drop_capabilities = vec!["CAP_NET_RAW".into()];
+        let issues = collect_issues(&cfg);
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("does not start with")));
     }
 
     #[test]
