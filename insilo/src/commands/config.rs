@@ -605,6 +605,20 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // inherit_env + secrets conflict: if the same variable name appears in
+    // both, inherit_env overwrites the placeholder with the real value,
+    // bypassing the proxy substitution model entirely.
+    for var in &cfg.sandbox.inherit_env {
+        if cfg.secrets.contains_key(var) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "sandbox.inherit_env includes {var:?} which is also in [secrets] — the inherited value will overwrite the placeholder, sending the real secret into the sandbox (use one or the other, not both)"
+                ),
+            });
+        }
+    }
+
     // rw_paths that are subdirectories of the workspace are redundant.
     if let Ok(ws_canon) = cfg.sandbox.workspace.canonicalize() {
         for (i, p) in cfg.sandbox.rw_paths.iter().enumerate() {
@@ -3335,6 +3349,41 @@ mod tests {
                 .iter()
                 .any(|i| i.message.contains("default Landlock")),
             "path outside defaults should not trigger redundancy warning: {issues:?}"
+        );
+    }
+
+    // ── inherit_env + secrets conflict ──────────────────────────────────────
+
+    #[test]
+    fn inherit_env_overlapping_secret_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        cfg.secrets
+            .insert("ANTHROPIC_API_KEY".into(), "sk-real".into());
+        cfg.sandbox.inherit_env = vec!["ANTHROPIC_API_KEY".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("inherit_env")
+                    && i.message.contains("ANTHROPIC_API_KEY")
+                    && i.message.contains("[secrets]")
+            }),
+            "inherit_env + secrets overlap should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn inherit_env_no_secret_overlap_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        cfg.secrets
+            .insert("ANTHROPIC_API_KEY".into(), "sk-real".into());
+        cfg.sandbox.inherit_env = vec!["LANG".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues.iter().any(|i| i.message.contains("overwrite")),
+            "non-overlapping inherit_env + secrets should not warn: {issues:?}"
         );
     }
 
