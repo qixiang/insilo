@@ -1012,6 +1012,28 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Redundant blocked_hosts entries (subdomain already covered by parent).
+    for (i, host) in cfg.network.blocked_hosts.iter().enumerate() {
+        for (j, other) in cfg.network.blocked_hosts.iter().enumerate() {
+            if i != j {
+                let h = host.to_ascii_lowercase();
+                let o = other.to_ascii_lowercase();
+                if h.len() > o.len()
+                    && h.ends_with(o.as_str())
+                    && h.as_bytes()[h.len() - o.len() - 1] == b'.'
+                {
+                    issues.push(Issue {
+                        severity: Severity::Warning,
+                        message: format!(
+                            "network.blocked_hosts[{i}] {host:?} is already covered by {other:?} (subdomain match) — redundant"
+                        ),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
     let mut seen_z2_domains: Vec<&str> = Vec::new();
     for domain in &cfg.network.zone2_allow_domains {
         if seen_z2_domains.contains(&domain.as_str()) {
@@ -1021,6 +1043,28 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
             });
         } else {
             seen_z2_domains.push(domain);
+        }
+    }
+
+    // Redundant zone2_allow_domains entries (subdomain already covered by parent).
+    for (i, domain) in cfg.network.zone2_allow_domains.iter().enumerate() {
+        for (j, other) in cfg.network.zone2_allow_domains.iter().enumerate() {
+            if i != j {
+                let d = domain.to_ascii_lowercase();
+                let o = other.to_ascii_lowercase();
+                if d.len() > o.len()
+                    && d.ends_with(o.as_str())
+                    && d.as_bytes()[d.len() - o.len() - 1] == b'.'
+                {
+                    issues.push(Issue {
+                        severity: Severity::Warning,
+                        message: format!(
+                            "network.zone2_allow_domains[{i}] {domain:?} is already covered by {other:?} (subdomain match) — redundant"
+                        ),
+                    });
+                    break;
+                }
+            }
         }
     }
 
@@ -1662,6 +1706,36 @@ mod tests {
                 .iter()
                 .any(|i| i.message.contains("redundant") && i.message.contains("allow_hosts")),
             "unrelated hosts should not trigger redundancy: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn blocked_hosts_subdomain_redundancy_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["evil.com".into(), "sub.evil.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("sub.evil.com")
+                    && i.message.contains("redundant")
+            }),
+            "subdomain covered by parent in blocked_hosts should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn zone2_allow_domains_subdomain_redundancy_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_allow_domains = vec!["python.org".into(), "docs.python.org".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("docs.python.org")
+                    && i.message.contains("redundant")
+            }),
+            "subdomain covered by parent in zone2_allow_domains should warn: {issues:?}"
         );
     }
 
