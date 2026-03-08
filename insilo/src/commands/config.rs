@@ -654,14 +654,26 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
 
     // Validate timeout duration string.
     if let Some(ref t) = cfg.sandbox.timeout {
-        if crate::commands::gate::parse_since(t).is_none() {
-            issues.push(Issue {
-                severity: Severity::Error,
-                message: format!(
-                    "sandbox.timeout {:?} is not a valid duration — expected e.g. 30m, 2h, 90s",
-                    t
-                ),
-            });
+        match crate::commands::gate::parse_since(t) {
+            None => {
+                issues.push(Issue {
+                    severity: Severity::Error,
+                    message: format!(
+                        "sandbox.timeout {:?} is not a valid duration — expected e.g. 30m, 2h, 90s",
+                        t
+                    ),
+                });
+            }
+            Some(0) => {
+                issues.push(Issue {
+                    severity: Severity::Error,
+                    message: format!(
+                        "sandbox.timeout {:?} resolves to 0 seconds — timeout must be positive",
+                        t
+                    ),
+                });
+            }
+            Some(_) => {}
         }
     }
 
@@ -1280,6 +1292,19 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // zone2_allow_domains entries that match blocked_hosts are dead code —
+    // blocked_hosts takes priority over Zone 2 classification.
+    for domain in &cfg.network.zone2_allow_domains {
+        if matches_host_list(domain, &cfg.network.blocked_hosts) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "{domain:?} in network.zone2_allow_domains is also in network.blocked_hosts — it will be blocked (blocked_hosts takes priority)"
+                ),
+            });
+        }
+    }
+
     // Secrets defined but no Zone 1 hosts means secrets can never be injected.
     if !cfg.secrets.is_empty() && cfg.network.allow_hosts.is_empty() {
         issues.push(Issue {
@@ -1588,6 +1613,52 @@ mod tests {
                 |i| i.message.contains("zone2_allow_domains") && i.message.contains("overlaps")
             ),
             "subdomain of allow_hosts in zone2_allow_domains should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn zone2_allow_domain_in_blocked_hosts_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["evil.com".into()];
+        cfg.network.zone2_allow_domains = vec!["evil.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("zone2_allow_domains")
+                    && i.message.contains("blocked_hosts")
+                    && i.message.contains("blocked")),
+            "zone2 domain in blocked_hosts should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn zone2_allow_domain_subdomain_of_blocked_hosts_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["evil.com".into()];
+        cfg.network.zone2_allow_domains = vec!["sub.evil.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(
+                |i| i.message.contains("zone2_allow_domains")
+                    && i.message.contains("blocked")
+            ),
+            "subdomain of blocked_hosts in zone2_allow_domains should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn zone2_allow_domain_not_in_blocked_hosts_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["evil.com".into()];
+        cfg.network.zone2_allow_domains = vec!["docs.python.org".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("zone2_allow_domains")
+                    && i.message.contains("blocked_hosts")),
+            "unrelated zone2 domain should not warn about blocked_hosts"
         );
     }
 
@@ -2230,6 +2301,32 @@ mod tests {
         cfg.sandbox.timeout = Some("30m".into());
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("sandbox.timeout")));
+    }
+
+    #[test]
+    fn zero_sandbox_timeout_is_error() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.timeout = Some("0".into());
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.severity == Severity::Error
+                && i.message.contains("sandbox.timeout")
+                && i.message.contains("0 seconds")),
+            "zero timeout should be an error: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn zero_sandbox_timeout_0s_is_error() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.timeout = Some("0s".into());
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.severity == Severity::Error && i.message.contains("sandbox.timeout")),
+            "0s timeout should be an error: {issues:?}"
+        );
     }
 
     #[test]
