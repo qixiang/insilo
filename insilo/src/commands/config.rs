@@ -894,6 +894,40 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Same check for blocked_hosts — IPs are classified by classify_ip() before
+    // the blocked_hosts check, so an IP entry would never take effect.
+    for (i, entry) in cfg.network.blocked_hosts.iter().enumerate() {
+        if let Ok(ip) = entry.parse::<std::net::IpAddr>() {
+            if insilo_proxy::zone::is_internal_ip(ip) {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "network.blocked_hosts[{i}] {entry:?} is an internal IP address — it is already blocked as Zone 3 by default; this entry is redundant"
+                    ),
+                });
+            } else {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "network.blocked_hosts[{i}] {entry:?} is an IP address — IP-addressed requests bypass the blocked_hosts check; use a hostname instead"
+                    ),
+                });
+            }
+        }
+    }
+
+    // Same check for zone2_allow_domains — IPs go directly to classify_ip().
+    for (i, entry) in cfg.network.zone2_allow_domains.iter().enumerate() {
+        if entry.parse::<std::net::IpAddr>().is_ok() {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "network.zone2_allow_domains[{i}] {entry:?} is an IP address — IP-addressed requests bypass the domain allowlist; use a hostname instead"
+                ),
+            });
+        }
+    }
+
     let mut seen_blocked: Vec<&str> = Vec::new();
     for host in &cfg.network.blocked_hosts {
         if seen_blocked.contains(&host.as_str()) {
@@ -2248,6 +2282,42 @@ mod tests {
         cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("IP address")));
+    }
+
+    #[test]
+    fn blocked_hosts_internal_ip_warns_redundant() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["10.0.0.1".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("internal IP")
+                && i.message.contains("redundant")
+        }));
+    }
+
+    #[test]
+    fn blocked_hosts_public_ip_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["8.8.8.8".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("IP address")
+                && i.message.contains("bypass")
+        }));
+    }
+
+    #[test]
+    fn zone2_allow_domains_ip_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_allow_domains = vec!["1.2.3.4".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("IP address")
+                && i.message.contains("zone2_allow_domains")
+        }));
     }
 
     #[test]
