@@ -114,7 +114,7 @@ fn explain(path: Option<&PathBuf>) -> i32 {
             println!("  Read-only access: {}", p.display());
         }
     }
-    println!("  System paths ({dim}/usr, /lib, /etc, /proc, /dev, /tmp, /run{rst}) are read-only.");
+    println!("  System paths ({dim}/usr, /lib, /lib64, /etc, /proc, /dev, /tmp, /run{rst}) are read-only.");
     println!("  All other filesystem paths are {bold}blocked{rst} by Landlock.");
     println!();
 
