@@ -676,6 +676,13 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         });
     }
 
+    if cfg.gate.timeout_secs == Some(0) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: "gate.timeout_secs = 0 will instantly deny every request without human review — use a positive value or omit for no timeout".into(),
+        });
+    }
+
     if cfg.gate.max_calls_per_minute == Some(0) {
         issues.push(Issue {
             severity: Severity::Warning,
@@ -1576,6 +1583,26 @@ mod tests {
                 .any(|i| i.severity == Severity::Warning
                     && i.message.contains("max_calls_per_minute"))
         );
+    }
+
+    #[test]
+    fn gate_timeout_zero_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.timeout_secs = Some(0);
+        let issues = collect_issues(&cfg);
+        assert!(issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("timeout_secs")));
+    }
+
+    #[test]
+    fn gate_timeout_positive_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.timeout_secs = Some(30);
+        let issues = collect_issues(&cfg);
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("timeout_secs = 0")),);
     }
 
     #[test]
