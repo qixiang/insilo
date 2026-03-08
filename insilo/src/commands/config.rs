@@ -712,6 +712,44 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Action fields use exact string matching (not glob) — glob metacharacters
+    // in action would silently fail to match.
+    for (i, rule) in cfg.gate.auto_approve.iter().enumerate() {
+        if has_glob_chars(&rule.action) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "gate.auto_approve[{i}].action {:?} contains glob characters — action uses exact matching, not glob; put the pattern in the 'pattern' field instead",
+                    rule.action
+                ),
+            });
+        }
+    }
+    for (i, rule) in cfg.gate.auto_deny.iter().enumerate() {
+        if has_glob_chars(&rule.action) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "gate.auto_deny[{i}].action {:?} contains glob characters — action uses exact matching, not glob; put the pattern in the 'pattern' field instead",
+                    rule.action
+                ),
+            });
+        }
+    }
+
+    // Same for allowed_tools — exact string matching, not glob.
+    for (i, tool) in cfg.gate.allowed_tools.iter().enumerate() {
+        if has_glob_chars(tool) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "gate.allowed_tools[{i}] {:?} contains glob characters — allowed_tools uses exact matching, not glob",
+                    tool
+                ),
+            });
+        }
+    }
+
     // Patterns with glob metacharacters must be valid glob syntax.
     for (i, rule) in cfg.gate.auto_approve.iter().enumerate() {
         if let Some(pat) = &rule.pattern {
@@ -1603,6 +1641,78 @@ mod tests {
         assert!(!issues
             .iter()
             .any(|i| i.message.contains("timeout_secs = 0")),);
+    }
+
+    #[test]
+    fn auto_approve_action_with_glob_chars_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "bash*".into(),
+            pattern: None,
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.severity == Severity::Warning
+                && i.message.contains("auto_approve")
+                && i.message.contains("glob")),
+            "glob chars in action should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn auto_deny_action_with_glob_chars_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_deny = vec![GateAutoApproveRule {
+            action: "file_*".into(),
+            pattern: None,
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.severity == Severity::Warning
+                && i.message.contains("auto_deny")
+                && i.message.contains("glob")),
+            "glob chars in action should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn auto_approve_action_without_glob_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.auto_approve = vec![GateAutoApproveRule {
+            action: "read_file".into(),
+            pattern: None,
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues.iter().any(|i| i.message.contains("glob")),
+            "plain action should not warn about globs"
+        );
+    }
+
+    #[test]
+    fn allowed_tools_with_glob_chars_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.allowed_tools = vec!["bash*".into(), "read_file".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.severity == Severity::Warning
+                && i.message.contains("allowed_tools")
+                && i.message.contains("glob")),
+            "glob chars in allowed_tools should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn allowed_tools_without_glob_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.gate.allowed_tools = vec!["bash".into(), "read_file".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("allowed_tools") && i.message.contains("glob")),
+            "plain allowed_tools should not warn about globs"
+        );
     }
 
     #[test]
