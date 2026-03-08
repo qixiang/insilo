@@ -1447,11 +1447,63 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
                     "security.drop_capabilities entry {cap:?} does not start with \"CAP_\" — Linux capabilities use names like CAP_NET_RAW, CAP_SYS_ADMIN, etc."
                 ),
             });
+        } else if !KNOWN_CAPABILITIES.contains(&cap.as_str()) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "security.drop_capabilities entry {cap:?} is not a recognized Linux capability — check spelling"
+                ),
+            });
         }
     }
 
     issues
 }
+
+/// All Linux capabilities as of kernel 6.9 (CAP_LAST_CAP = 41).
+const KNOWN_CAPABILITIES: &[&str] = &[
+    "CAP_CHOWN",
+    "CAP_DAC_OVERRIDE",
+    "CAP_DAC_READ_SEARCH",
+    "CAP_FOWNER",
+    "CAP_FSETID",
+    "CAP_KILL",
+    "CAP_SETGID",
+    "CAP_SETUID",
+    "CAP_SETPCAP",
+    "CAP_LINUX_IMMUTABLE",
+    "CAP_NET_BIND_SERVICE",
+    "CAP_NET_BROADCAST",
+    "CAP_NET_ADMIN",
+    "CAP_NET_RAW",
+    "CAP_IPC_LOCK",
+    "CAP_IPC_OWNER",
+    "CAP_SYS_MODULE",
+    "CAP_SYS_RAWIO",
+    "CAP_SYS_CHROOT",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_PACCT",
+    "CAP_SYS_ADMIN",
+    "CAP_SYS_BOOT",
+    "CAP_SYS_NICE",
+    "CAP_SYS_RESOURCE",
+    "CAP_SYS_TIME",
+    "CAP_SYS_TTY_CONFIG",
+    "CAP_MKNOD",
+    "CAP_LEASE",
+    "CAP_AUDIT_WRITE",
+    "CAP_AUDIT_CONTROL",
+    "CAP_SETFCAP",
+    "CAP_MAC_OVERRIDE",
+    "CAP_MAC_ADMIN",
+    "CAP_SYSLOG",
+    "CAP_WAKE_ALARM",
+    "CAP_BLOCK_SUSPEND",
+    "CAP_AUDIT_READ",
+    "CAP_PERFMON",
+    "CAP_BPF",
+    "CAP_CHECKPOINT_RESTORE",
+];
 
 /// Extract environment variable names referenced via `$VAR` or `${VAR}` syntax.
 fn extract_env_var_refs(s: &str) -> Vec<String> {
@@ -2129,6 +2181,34 @@ mod tests {
         assert!(issues
             .iter()
             .any(|i| i.severity == Severity::Warning && i.message.contains("drop_capabilities")));
+    }
+
+    #[test]
+    fn unknown_capability_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.security.drop_capabilities = vec!["CAP_NONEXISTENT".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("CAP_NONEXISTENT")
+                    && i.message.contains("not a recognized")
+            }),
+            "unknown capability should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn known_capability_no_unrecognized_warning() {
+        let mut cfg = base_cfg();
+        cfg.security.drop_capabilities = vec!["CAP_SYS_PTRACE".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("not a recognized")),
+            "known capability should not warn about unrecognized: {issues:?}"
+        );
     }
 
     #[test]
