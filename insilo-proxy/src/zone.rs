@@ -260,6 +260,11 @@ pub fn is_internal_ip(ip: IpAddr) -> bool {
             if o[0] == 169 && o[1] == 254 {
                 return true;
             }
+            // CGNAT / Shared Address Space: 100.64.0.0/10 (RFC 6598)
+            // Used internally by cloud providers (AWS VPC, Tailscale, etc.)
+            if o[0] == 100 && (64..=127).contains(&o[1]) {
+                return true;
+            }
             false
         }
         IpAddr::V6(v6) => {
@@ -344,6 +349,16 @@ mod tests {
         assert_eq!(c.classify_host("0.0.0.1"), Zone::Zone3);
         assert_eq!(c.classify_host("255.255.255.255"), Zone::Zone3);
         assert_eq!(c.classify_host("::"), Zone::Zone3);
+    }
+
+    #[test]
+    fn zone3_cgnat_rfc6598() {
+        let c = classifier(&[]);
+        assert_eq!(c.classify_host("100.64.0.1"), Zone::Zone3);
+        assert_eq!(c.classify_host("100.100.100.100"), Zone::Zone3);
+        assert_eq!(c.classify_host("100.127.255.255"), Zone::Zone3);
+        // 100.128.x.x is outside CGNAT range — should be Zone 2
+        assert_eq!(c.classify_host("100.128.0.1"), Zone::Zone2);
     }
 
     #[test]
