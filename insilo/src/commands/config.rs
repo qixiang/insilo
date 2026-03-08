@@ -1169,7 +1169,7 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    let mut seen_rule_hosts: Vec<&str> = Vec::new();
+    let mut seen_rule_hosts: Vec<String> = Vec::new();
     for (i, rule) in cfg.network.zone1_path_rules.iter().enumerate() {
         if !matches_host_list(&rule.host, &cfg.network.allow_hosts) {
             issues.push(Issue {
@@ -1191,7 +1191,8 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
                 ),
             });
         }
-        if seen_rule_hosts.contains(&rule.host.as_str()) {
+        let lower = rule.host.to_ascii_lowercase();
+        if seen_rule_hosts.contains(&lower) {
             issues.push(Issue {
                 severity: Severity::Warning,
                 message: format!(
@@ -1200,7 +1201,7 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
                 ),
             });
         } else {
-            seen_rule_hosts.push(&rule.host);
+            seen_rule_hosts.push(lower);
         }
         // Empty paths list means "allow all paths" — same as having no rule at all.
         if rule.paths.is_empty() {
@@ -2301,6 +2302,30 @@ mod tests {
         assert!(issues
             .iter()
             .any(|i| i.severity == Severity::Warning && i.message.contains("duplicate host")));
+    }
+
+    #[test]
+    fn zone1_path_rule_duplicate_host_case_insensitive() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![
+            Zone1PathRule {
+                host: "api.anthropic.com".into(),
+                paths: vec!["/v1".into()],
+            },
+            Zone1PathRule {
+                host: "API.ANTHROPIC.COM".into(),
+                paths: vec!["/v2".into()],
+            },
+        ];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.severity == Severity::Warning && i.message.contains("duplicate host")),
+            "case-different duplicate host should warn: {issues:?}"
+        );
     }
 
     #[test]
