@@ -518,6 +518,54 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Duplicate read_only_paths entries.
+    for (i, p) in cfg.sandbox.read_only_paths.iter().enumerate() {
+        for j in 0..i {
+            if cfg.sandbox.read_only_paths[j] == *p {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!("sandbox.read_only_paths contains duplicate entry {:?}", p),
+                });
+                break;
+            }
+        }
+    }
+
+    // Duplicate rw_paths entries.
+    for (i, p) in cfg.sandbox.rw_paths.iter().enumerate() {
+        for j in 0..i {
+            if cfg.sandbox.rw_paths[j] == *p {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!("sandbox.rw_paths contains duplicate entry {:?}", p),
+                });
+                break;
+            }
+        }
+    }
+
+    // read_only_paths that are already in the Landlock default read-only set
+    // (/usr, /lib, /lib64, /etc, /proc, /dev, /tmp, /run) are redundant.
+    const DEFAULT_RO: &[&str] = &[
+        "/usr", "/lib", "/lib64", "/etc", "/proc", "/dev", "/tmp", "/run",
+    ];
+    for (i, p) in cfg.sandbox.read_only_paths.iter().enumerate() {
+        let p_str = p.to_string_lossy();
+        // Check for exact match or being a subdirectory of a default path.
+        let is_default = DEFAULT_RO
+            .iter()
+            .any(|d| p_str == *d || p_str.starts_with(&format!("{d}/")));
+        if is_default {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "sandbox.read_only_paths[{i}] {:?} is already covered by the default Landlock read-only paths — this entry is redundant",
+                    p
+                ),
+            });
+        }
+    }
+
     // Duplicate inherit_env entries.
     let mut seen_inherit: Vec<&str> = Vec::new();
     for var in &cfg.sandbox.inherit_env {
@@ -1330,11 +1378,11 @@ mod tests {
     #[test]
     fn existing_paths_produce_no_issues() {
         let ws = tempfile::tempdir().unwrap();
-        let ro = tempfile::tempdir().unwrap();
         let rw = tempfile::tempdir().unwrap();
         let mut cfg = base_cfg();
         cfg.sandbox.workspace = ws.path().to_path_buf();
-        cfg.sandbox.read_only_paths = vec![ro.path().to_path_buf()];
+        // Note: read_only_paths under /tmp would be flagged as redundant (covered
+        // by default Landlock RO paths), so we only test rw_paths here.
         cfg.sandbox.rw_paths = vec![rw.path().to_path_buf()];
         assert!(collect_issues(&cfg).is_empty());
     }
@@ -2437,5 +2485,74 @@ mod tests {
         std::fs::write(&cfg_path, cfg.to_toml()).unwrap();
         let result = explain(Some(&cfg_path));
         assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn duplicate_read_only_paths_is_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("docs");
+        std::fs::create_dir(&dir).unwrap();
+        let mut cfg = base_cfg();
+        cfg.sandbox.read_only_paths = vec![dir.clone(), dir];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("read_only_paths")
+                && i.message.contains("duplicate")
+        }));
+    }
+
+    #[test]
+    fn duplicate_rw_paths_is_warning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("output");
+        std::fs::create_dir(&dir).unwrap();
+        let mut cfg = base_cfg();
+        cfg.sandbox.rw_paths = vec![dir.clone(), dir];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("rw_paths")
+                && i.message.contains("duplicate")
+        }));
+    }
+
+    #[test]
+    fn read_only_default_path_is_redundant_warning() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.read_only_paths = vec![PathBuf::from("/usr")];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("read_only_paths")
+                && i.message.contains("redundant")
+        }));
+    }
+
+    #[test]
+    fn read_only_subdir_of_default_path_is_redundant() {
+        let mut cfg = base_cfg();
+        cfg.sandbox.read_only_paths = vec![PathBuf::from("/usr/share/man")];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("read_only_paths")
+                && i.message.contains("redundant")
+        }));
+    }
+
+    #[test]
+    fn read_only_non_default_path_no_redundant_warning() {
+        let mut cfg = base_cfg();
+        // Use the current working directory (typically under /home, not in DEFAULT_RO).
+        let cwd = std::env::current_dir().unwrap();
+        cfg.sandbox.read_only_paths = vec![cwd];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("default Landlock")),
+            "path outside defaults should not trigger redundancy warning: {issues:?}"
+        );
     }
 }
