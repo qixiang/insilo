@@ -284,7 +284,7 @@ Zone 3  private / internal IPs   → always blocked (403)
 - RFC-1918: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`
 - Link-local: `169.254.0.0/16` (includes AWS metadata endpoint)
 - IPv6 link-local: `fe80::/10`, unique-local: `fc00::/7`
-- Names: `localhost`, `*.local`, `*.internal`
+- Names: `localhost`, `*.localhost`, `*.local`, `*.internal`
 
 ---
 

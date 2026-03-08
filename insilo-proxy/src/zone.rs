@@ -122,7 +122,11 @@ impl ZoneClassifier {
 
         // Localhost names → Zone 3.
         let lower = host.to_ascii_lowercase();
-        if lower == "localhost" || lower.ends_with(".local") || lower.ends_with(".internal") {
+        if lower == "localhost"
+            || lower.ends_with(".localhost")
+            || lower.ends_with(".local")
+            || lower.ends_with(".internal")
+        {
             return Zone::Zone3;
         }
 
@@ -300,6 +304,8 @@ mod tests {
         let c = classifier(&[]);
         assert_eq!(c.classify_host("localhost"), Zone::Zone3);
         assert_eq!(c.classify_host("foo.local"), Zone::Zone3);
+        assert_eq!(c.classify_host("foo.localhost"), Zone::Zone3);
+        assert_eq!(c.classify_host("app.internal"), Zone::Zone3);
     }
 
     #[test]
