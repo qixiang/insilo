@@ -1018,7 +1018,7 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    for dup in find_duplicate_strings(&cfg.network.allow_hosts) {
+    for dup in find_duplicate_strings_ci(&cfg.network.allow_hosts) {
         issues.push(Issue {
             severity: Severity::Warning,
             message: format!("network.allow_hosts contains duplicate entry {dup:?}"),
@@ -1071,7 +1071,7 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    for dup in find_duplicate_strings(&cfg.network.blocked_hosts) {
+    for dup in find_duplicate_strings_ci(&cfg.network.blocked_hosts) {
         issues.push(Issue {
             severity: Severity::Warning,
             message: format!("network.blocked_hosts contains duplicate entry {dup:?}"),
@@ -1089,7 +1089,7 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         });
     }
 
-    for dup in find_duplicate_strings(&cfg.network.zone2_allow_domains) {
+    for dup in find_duplicate_strings_ci(&cfg.network.zone2_allow_domains) {
         issues.push(Issue {
             severity: Severity::Warning,
             message: format!("network.zone2_allow_domains contains duplicate entry {dup:?}"),
@@ -1560,7 +1560,7 @@ fn find_redundant_subdomains(list: &[String]) -> Vec<(usize, String)> {
     redundant
 }
 
-/// Find duplicate entries in a string list.
+/// Find duplicate entries in a string list (case-sensitive).
 /// Returns the value of each duplicate occurrence (not the first).
 fn find_duplicate_strings(list: &[String]) -> Vec<&str> {
     let mut seen: Vec<&str> = Vec::new();
@@ -1570,6 +1570,23 @@ fn find_duplicate_strings(list: &[String]) -> Vec<&str> {
             dupes.push(item.as_str());
         } else {
             seen.push(item.as_str());
+        }
+    }
+    dupes
+}
+
+/// Find duplicate entries in a string list (case-insensitive).
+/// Returns the value of each duplicate occurrence (not the first).
+/// Used for hostname lists where the zone classifier is case-insensitive.
+fn find_duplicate_strings_ci(list: &[String]) -> Vec<&str> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut dupes = Vec::new();
+    for item in list {
+        let lower = item.to_ascii_lowercase();
+        if seen.contains(&lower) {
+            dupes.push(item.as_str());
+        } else {
+            seen.push(lower);
         }
     }
     dupes
@@ -3471,5 +3488,41 @@ mod tests {
         let list: Vec<String> = vec!["x".into(), "x".into(), "x".into()];
         let dupes = find_duplicate_strings(&list);
         assert_eq!(dupes, vec!["x", "x"]);
+    }
+
+    // ── find_duplicate_strings_ci tests ──────────────────────────────────────
+
+    #[test]
+    fn find_duplicate_strings_ci_case_insensitive() {
+        let list: Vec<String> = vec![
+            "api.anthropic.com".into(),
+            "API.ANTHROPIC.COM".into(),
+        ];
+        let dupes = find_duplicate_strings_ci(&list);
+        assert_eq!(dupes, vec!["API.ANTHROPIC.COM"]);
+    }
+
+    #[test]
+    fn find_duplicate_strings_ci_no_false_positive() {
+        let list: Vec<String> = vec!["api.anthropic.com".into(), "api.openai.com".into()];
+        assert!(find_duplicate_strings_ci(&list).is_empty());
+    }
+
+    #[test]
+    fn allow_hosts_case_insensitive_duplicate_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec![
+            "api.anthropic.com".into(),
+            "API.ANTHROPIC.COM".into(),
+        ];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("allow_hosts")
+                    && i.message.contains("duplicate")
+            }),
+            "case-insensitive duplicate should warn: {issues:?}"
+        );
     }
 }
