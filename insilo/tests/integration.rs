@@ -1748,6 +1748,38 @@ fn config_validate_allow_host_covered_by_blocked() {
 }
 
 #[test]
+fn config_validate_inherit_env_overlaps_secrets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\ninherit_env = [\"API_KEY\"]\n[network]\nallow_hosts = [\"api.example.com\"]\n[secrets]\nAPI_KEY = \"sk-real\"\n[security]\nseccomp = true\n[gate]\nenabled = false\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| {
+            i["severity"] == "warning"
+                && i["message"].as_str().unwrap_or("").contains("overwrite")
+                && i["message"].as_str().unwrap_or("").contains("API_KEY")
+        }),
+        "expected warning about inherit_env overlapping secrets: {stdout}"
+    );
+}
+
+#[test]
 fn config_validate_json_includes_config_source() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("insilo.toml");
