@@ -529,7 +529,7 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         "Time span: {} → {} ({})",
         fmt_unix_secs(first_ts),
         fmt_unix_secs(last_ts),
-        fmt_duration_secs(span_secs),
+        super::time_fmt::fmt_duration_secs_spaced(span_secs),
     );
     let _ = out.flush();
     0
@@ -636,11 +636,6 @@ fn fmt_wait(ms: u64) -> String {
     }
 }
 
-/// Format a duration in seconds as "Xh Ym Zs".
-fn fmt_duration_secs(secs: u64) -> String {
-    super::time_fmt::fmt_duration_secs_spaced(secs)
-}
-
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -676,14 +671,6 @@ mod tests {
         assert_eq!(fmt_wait(1000), "1.0s");
         assert_eq!(fmt_wait(2500), "2.5s");
         assert_eq!(fmt_wait(30000), "30.0s");
-    }
-
-    #[test]
-    fn fmt_duration_secs_variants() {
-        assert_eq!(fmt_duration_secs(0), "0s");
-        assert_eq!(fmt_duration_secs(45), "45s");
-        assert_eq!(fmt_duration_secs(90), "1m 30s");
-        assert_eq!(fmt_duration_secs(3661), "1h 1m 1s");
     }
 
     #[test]

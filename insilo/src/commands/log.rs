@@ -316,7 +316,7 @@ fn read_new_bytes(
 // ── Formatting ───────────────────────────────────────────────────────────────
 
 fn print_merged_entry(out: &mut impl Write, entry: &MergedEntry, color: bool) {
-    let ts_str = fmt_unix_secs(entry.ts);
+    let ts_str = super::time_fmt::fmt_unix_secs_short(entry.ts);
 
     let (src_label, dim, rst) = if color {
         let label = match entry.source {
@@ -564,7 +564,10 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
     // Text output
     println!("Total entries: {}", entries.len());
     if duration_secs > 0 {
-        println!("Duration:      {}", fmt_duration(duration_secs));
+        println!(
+            "Duration:      {}",
+            super::time_fmt::fmt_duration_secs_spaced(duration_secs)
+        );
     }
     println!();
 
@@ -573,7 +576,7 @@ fn print_unified_stats(entries: &[MergedEntry], json_mode: bool) {
             "Proxy: {} requests ({} blocked, {})",
             proxy_total,
             proxy_blocked,
-            fmt_bytes(proxy_bytes)
+            super::time_fmt::fmt_bytes(proxy_bytes)
         );
         let mut zones: Vec<(u64, usize)> = zone_counts.into_iter().collect();
         zones.sort_by_key(|(z, _)| *z);
@@ -693,7 +696,7 @@ fn cmd_timeline(
 
     for (&minute, &(proxy, gate)) in &buckets {
         let ts = minute * 60;
-        let ts_str = fmt_unix_secs(ts);
+        let ts_str = super::time_fmt::fmt_unix_secs_short(ts);
         let total = proxy + gate;
         let bar_len = if max_count > 0 {
             (total as f64 / max_count as f64 * bar_width as f64).ceil() as usize
@@ -727,18 +730,6 @@ fn cmd_timeline(
     println!("{dim}Legend: {cyn}█{rst}{dim} proxy  {ylw}▒{rst}{dim} gate{rst}");
 
     0
-}
-
-fn fmt_bytes(n: u64) -> String {
-    super::time_fmt::fmt_bytes(n)
-}
-
-fn fmt_duration(secs: u64) -> String {
-    super::time_fmt::fmt_duration_secs_spaced(secs)
-}
-
-fn fmt_unix_secs(ts: u64) -> String {
-    super::time_fmt::fmt_unix_secs_short(ts)
 }
 
 #[cfg(test)]
@@ -1160,11 +1151,5 @@ mod tests {
             cmd_timeline(dir.path().to_path_buf(), None, LogFilter::default(), None),
             0
         );
-    }
-
-    #[test]
-    fn fmt_unix_secs_nonzero() {
-        let s = fmt_unix_secs(1704067200); // 2024-01-01 00:00:00 UTC
-        assert!(!s.is_empty());
     }
 }

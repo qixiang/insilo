@@ -271,13 +271,13 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         out,
         "  {g}Zone 1{rst} (allowed APIs):  {zone1:>4}  {dim}({:.1}%)  {}{rst}",
         pct(zone1),
-        fmt_bytes(zone1_bytes)
+        super::time_fmt::fmt_bytes(zone1_bytes)
     );
     let _ = writeln!(
         out,
         "  {c}Zone 2{rst} (public web):    {zone2:>4}  {dim}({:.1}%)  {}{rst}",
         pct(zone2),
-        fmt_bytes(zone2_bytes)
+        super::time_fmt::fmt_bytes(zone2_bytes)
     );
     let _ = writeln!(
         out,
@@ -294,7 +294,11 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             let _ = writeln!(out, "    {dim}{reason:<20}{rst} {count:>4}");
         }
     }
-    let _ = writeln!(out, "  Total bytes:            {}", fmt_bytes(total_bytes));
+    let _ = writeln!(
+        out,
+        "  Total bytes:            {}",
+        super::time_fmt::fmt_bytes(total_bytes)
+    );
     let _ = writeln!(out);
 
     // HTTP status class breakdown (non-blocked requests only).
@@ -425,18 +429,10 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         "Time span: {} → {} ({})",
         fmt_unix_secs(first_ts),
         fmt_unix_secs(last_ts),
-        fmt_duration_secs(span_secs),
+        super::time_fmt::fmt_duration_secs_spaced(span_secs),
     );
 
     0
-}
-
-fn fmt_bytes(bytes: u64) -> String {
-    super::time_fmt::fmt_bytes(bytes)
-}
-
-fn fmt_duration_secs(secs: u64) -> String {
-    super::time_fmt::fmt_duration_secs_spaced(secs)
 }
 
 // ── proxy log ─────────────────────────────────────────────────────────────────
@@ -1174,24 +1170,6 @@ mod tests {
     fn stats_returns_zero_on_empty_log() {
         let dir = write_log(&[]);
         assert_eq!(cmd_stats(dir.path().to_path_buf(), None, false), 0);
-    }
-
-    #[test]
-    fn fmt_bytes_variants() {
-        assert_eq!(fmt_bytes(0), "0 B");
-        assert_eq!(fmt_bytes(999), "999 B");
-        assert_eq!(fmt_bytes(1_000), "1.0 KB");
-        assert_eq!(fmt_bytes(1_500), "1.5 KB");
-        assert_eq!(fmt_bytes(1_000_000), "1.0 MB");
-        assert_eq!(fmt_bytes(2_500_000), "2.5 MB");
-    }
-
-    #[test]
-    fn fmt_duration_secs_variants() {
-        assert_eq!(fmt_duration_secs(0), "0s");
-        assert_eq!(fmt_duration_secs(59), "59s");
-        assert_eq!(fmt_duration_secs(60), "1m 0s");
-        assert_eq!(fmt_duration_secs(3661), "1h 1m 1s");
     }
 
     #[test]

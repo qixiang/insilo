@@ -939,7 +939,7 @@ fn print_proxy_session_summary(log_path: &std::path::Path, start_offset: u64) {
         .filter(|e| e["blocked"].as_bool() == Some(true))
         .count();
     let total_bytes: u64 = entries.iter().filter_map(|e| e["bytes"].as_u64()).sum();
-    let bytes_str = fmt_proxy_bytes(total_bytes);
+    let bytes_str = super::time_fmt::fmt_bytes(total_bytes);
 
     eprintln!(
         "Proxy session: {} requests · Z1:{zone1} Z2:{zone2} Z3:{zone3} blocked:{blocked} · {bytes_str}",
@@ -980,10 +980,6 @@ fn print_exit_summary(exit_code: i32, elapsed: std::time::Duration) {
     };
 
     eprintln!("{bold}insilo{rst} session ended  {dim}exit {rst}{code_str}  {dim}duration {dur}{rst}");
-}
-
-fn fmt_proxy_bytes(bytes: u64) -> String {
-    super::time_fmt::fmt_bytes(bytes)
 }
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
@@ -1148,7 +1144,7 @@ fn print_startup_banner(
             z2_extras.push(format!("max {n} requests"));
         }
         if let Some(b) = cfg.network.zone2_max_bytes {
-            z2_extras.push(format!("max {}", fmt_proxy_bytes(b)));
+            z2_extras.push(format!("max {}", super::time_fmt::fmt_bytes(b)));
         }
         let z2_extra = if z2_extras.is_empty() {
             String::new()
@@ -2063,16 +2059,6 @@ mod tests {
         // Only the previous entry exists — nothing past offset, so no output.
         // Just confirm it doesn't panic.
         print_proxy_session_summary(&log, offset);
-    }
-
-    #[test]
-    fn fmt_proxy_bytes_variants() {
-        assert_eq!(fmt_proxy_bytes(0), "0 B");
-        assert_eq!(fmt_proxy_bytes(999), "999 B");
-        assert_eq!(fmt_proxy_bytes(1_000), "1.0 KB");
-        assert_eq!(fmt_proxy_bytes(1_500), "1.5 KB");
-        assert_eq!(fmt_proxy_bytes(1_000_000), "1.0 MB");
-        assert_eq!(fmt_proxy_bytes(2_500_000), "2.5 MB");
     }
 
     #[test]
