@@ -22,7 +22,9 @@ pub fn proxy(args: ProxyArgs) -> i32 {
             count,
         } => {
             let workspace = crate::config::resolve_workspace(&workspace);
-            let since_threshold = since.as_deref().and_then(parse_since_threshold);
+            let since_threshold = since
+                .as_deref()
+                .and_then(crate::commands::gate::parse_since_threshold);
             cmd_log(
                 workspace,
                 last,
@@ -371,8 +373,13 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
             let filled = count * bar_width / total;
             let bar = "▓".repeat(filled) + &" ".repeat(bar_width - filled);
             let pct_val = pct(*count);
-            let host_display = if host.len() > col {
-                format!("{}…", &host[..col - 1])
+            let host_display = if host.chars().count() > col {
+                let end = host
+                    .char_indices()
+                    .nth(col - 1)
+                    .map(|(i, _)| i)
+                    .unwrap_or(host.len());
+                format!("{}…", &host[..end])
             } else {
                 host.clone()
             };
@@ -627,56 +634,6 @@ fn passes_filter(
         }
     }
     true
-}
-
-/// Parse a human duration string ("5m", "1h30m", "90s", "3600") into seconds.
-fn parse_since(s: &str) -> Option<u64> {
-    if s.is_empty() {
-        return None;
-    }
-    if let Ok(n) = s.parse::<u64>() {
-        return Some(n);
-    }
-    let mut total: u64 = 0;
-    let mut num = String::new();
-    let mut matched = false;
-    for c in s.chars() {
-        if c.is_ascii_digit() {
-            num.push(c);
-        } else {
-            if num.is_empty() {
-                return None;
-            }
-            let n: u64 = num.parse().ok()?;
-            num.clear();
-            total += match c {
-                'h' | 'H' => n * 3600,
-                'm' | 'M' => n * 60,
-                's' | 'S' => n,
-                _ => return None,
-            };
-            matched = true;
-        }
-    }
-    if !num.is_empty() || !matched {
-        return None;
-    }
-    Some(total)
-}
-
-fn parse_since_threshold(s: &str) -> Option<u64> {
-    let ago_secs = parse_since(s).or_else(|| {
-        eprintln!(
-            "insilo: invalid --since value {:?} — expected e.g. 5m, 1h, 90s",
-            s
-        );
-        None
-    })?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    Some(now.saturating_sub(ago_secs))
 }
 
 fn print_entry(entry: &serde_json::Value, color: bool) {
