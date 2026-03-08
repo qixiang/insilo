@@ -1174,11 +1174,7 @@ fn has_glob_chars(s: &str) -> bool {
 /// Check if `host` matches any entry in `list` using the same suffix matching
 /// logic as the zone classifier (exact match or subdomain of a listed entry).
 fn matches_host_list(host: &str, list: &[String]) -> bool {
-    let lower = host.to_ascii_lowercase();
-    list.iter().any(|h| {
-        let h = h.to_ascii_lowercase();
-        lower == h || lower.ends_with(&format!(".{h}"))
-    })
+    insilo_proxy::zone::matches_any_host(host, list)
 }
 
 fn find_gate_binary() -> Option<PathBuf> {

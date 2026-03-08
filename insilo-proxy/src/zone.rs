@@ -134,19 +134,11 @@ impl ZoneClassifier {
     }
 
     fn is_blocked_host(&self, host: &str) -> bool {
-        let lower = host.to_ascii_lowercase();
-        self.blocked_hosts.iter().any(|h| {
-            let h = h.to_ascii_lowercase();
-            lower == h || lower.ends_with(&format!(".{h}"))
-        })
+        matches_any_host(host, &self.blocked_hosts)
     }
 
     fn is_zone1_host(&self, host: &str) -> bool {
-        let lower = host.to_ascii_lowercase();
-        self.allow_hosts.iter().any(|h| {
-            let h = h.to_ascii_lowercase();
-            lower == h || lower.ends_with(&format!(".{h}"))
-        })
+        matches_any_host(host, &self.allow_hosts)
     }
 
     /// Returns true if the hostname is allowed as a Zone 2 destination.
@@ -158,11 +150,7 @@ impl ZoneClassifier {
         if self.zone2_allow_domains.is_empty() {
             return true;
         }
-        let lower = host.to_ascii_lowercase();
-        self.zone2_allow_domains.iter().any(|d| {
-            let d = d.to_ascii_lowercase();
-            lower == d || lower.ends_with(&format!(".{d}"))
-        })
+        matches_any_host(host, &self.zone2_allow_domains)
     }
 
     /// Classify a resolved IP address.
@@ -215,6 +203,23 @@ impl ZoneClassifier {
     pub fn zone2_allow_domains(&self) -> &[String] {
         &self.zone2_allow_domains
     }
+}
+
+/// Check whether `host` matches any entry in `list` by exact match or suffix
+/// (i.e. `host` is a subdomain of a listed entry).  Case-insensitive.
+///
+/// This is the canonical hostname matching logic used by the zone classifier.
+/// Avoids per-comparison `format!` allocations by checking the byte before the
+/// suffix for a `'.'` separator.
+pub fn matches_any_host(host: &str, list: &[String]) -> bool {
+    let lower = host.to_ascii_lowercase();
+    list.iter().any(|entry| {
+        let entry = entry.to_ascii_lowercase();
+        lower == entry
+            || (lower.len() > entry.len()
+                && lower.ends_with(entry.as_str())
+                && lower.as_bytes()[lower.len() - entry.len() - 1] == b'.')
+    })
 }
 
 /// Returns true for RFC-1918 private, loopback, link-local, and APIPA ranges.
@@ -536,5 +541,61 @@ mod tests {
         let c = ZoneClassifier::new(vec![], true).with_zone1_path_rules(rules.clone());
         assert_eq!(c.zone1_path_rules().len(), 1);
         assert_eq!(c.zone1_path_rules()[0].host, "api.anthropic.com");
+    }
+
+    // ── matches_any_host tests ───────────────────────────────────────────────
+
+    fn host_list(entries: &[&str]) -> Vec<String> {
+        entries.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn matches_any_host_exact() {
+        assert!(matches_any_host(
+            "api.anthropic.com",
+            &host_list(&["api.anthropic.com"])
+        ));
+    }
+
+    #[test]
+    fn matches_any_host_subdomain() {
+        assert!(matches_any_host(
+            "api.anthropic.com",
+            &host_list(&["anthropic.com"])
+        ));
+    }
+
+    #[test]
+    fn matches_any_host_no_partial_suffix() {
+        // "notanthropic.com" should NOT match "anthropic.com" — no dot separator.
+        assert!(!matches_any_host(
+            "notanthropic.com",
+            &host_list(&["anthropic.com"])
+        ));
+    }
+
+    #[test]
+    fn matches_any_host_case_insensitive() {
+        assert!(matches_any_host(
+            "API.ANTHROPIC.COM",
+            &host_list(&["anthropic.com"])
+        ));
+        assert!(matches_any_host(
+            "api.anthropic.com",
+            &host_list(&["ANTHROPIC.COM"])
+        ));
+    }
+
+    #[test]
+    fn matches_any_host_empty_list() {
+        assert!(!matches_any_host("example.com", &host_list(&[])));
+    }
+
+    #[test]
+    fn matches_any_host_deep_subdomain() {
+        assert!(matches_any_host(
+            "a.b.c.example.com",
+            &host_list(&["example.com"])
+        ));
     }
 }
