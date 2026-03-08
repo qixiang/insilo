@@ -638,16 +638,7 @@ fn fmt_wait(ms: u64) -> String {
 
 /// Format a duration in seconds as "Xh Ym Zs".
 fn fmt_duration_secs(secs: u64) -> String {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    if h > 0 {
-        format!("{h}h {m}m {s}s")
-    } else if m > 0 {
-        format!("{m}m {s}s")
-    } else {
-        format!("{s}s")
-    }
+    super::time_fmt::fmt_duration_secs_spaced(secs)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────

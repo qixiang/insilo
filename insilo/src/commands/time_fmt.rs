@@ -49,6 +49,38 @@ pub fn fmt_unix_secs_short(ts: u64) -> String {
     }
 }
 
+/// Format a duration in seconds as a compact human-readable string.
+///
+/// Examples: "5s", "2m30s", "1h15m0s".
+pub fn fmt_duration_secs(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}h{m}m{s}s")
+    } else if m > 0 {
+        format!("{m}m{s}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// Format a duration in seconds with spaces between components.
+///
+/// Examples: "5s", "2m 30s", "1h 1m 1s".
+pub fn fmt_duration_secs_spaced(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}h {m}m {s}s")
+    } else if m > 0 {
+        format!("{m}m {s}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,5 +112,43 @@ mod tests {
     fn short_format_nonzero() {
         let s = fmt_unix_secs_short(1_704_067_200);
         assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn duration_seconds_only() {
+        assert_eq!(fmt_duration_secs(5), "5s");
+        assert_eq!(fmt_duration_secs(0), "0s");
+        assert_eq!(fmt_duration_secs(59), "59s");
+    }
+
+    #[test]
+    fn duration_minutes_and_seconds() {
+        assert_eq!(fmt_duration_secs(60), "1m0s");
+        assert_eq!(fmt_duration_secs(90), "1m30s");
+        assert_eq!(fmt_duration_secs(150), "2m30s");
+    }
+
+    #[test]
+    fn duration_hours() {
+        assert_eq!(fmt_duration_secs(3600), "1h0m0s");
+        assert_eq!(fmt_duration_secs(3661), "1h1m1s");
+        assert_eq!(fmt_duration_secs(7200), "2h0m0s");
+    }
+
+    #[test]
+    fn duration_spaced_seconds_only() {
+        assert_eq!(fmt_duration_secs_spaced(0), "0s");
+        assert_eq!(fmt_duration_secs_spaced(59), "59s");
+    }
+
+    #[test]
+    fn duration_spaced_minutes() {
+        assert_eq!(fmt_duration_secs_spaced(60), "1m 0s");
+        assert_eq!(fmt_duration_secs_spaced(90), "1m 30s");
+    }
+
+    #[test]
+    fn duration_spaced_hours() {
+        assert_eq!(fmt_duration_secs_spaced(3661), "1h 1m 1s");
     }
 }

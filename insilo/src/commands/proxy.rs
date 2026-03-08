@@ -442,16 +442,7 @@ fn fmt_bytes(bytes: u64) -> String {
 }
 
 fn fmt_duration_secs(secs: u64) -> String {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    if h > 0 {
-        format!("{h}h {m}m {s}s")
-    } else if m > 0 {
-        format!("{m}m {s}s")
-    } else {
-        format!("{s}s")
-    }
+    super::time_fmt::fmt_duration_secs_spaced(secs)
 }
 
 // ── proxy log ─────────────────────────────────────────────────────────────────

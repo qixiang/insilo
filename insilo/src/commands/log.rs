@@ -742,13 +742,7 @@ fn fmt_bytes(n: u64) -> String {
 }
 
 fn fmt_duration(secs: u64) -> String {
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m {}s", secs / 60, secs % 60)
-    } else {
-        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
-    }
+    super::time_fmt::fmt_duration_secs_spaced(secs)
 }
 
 fn fmt_unix_secs(ts: u64) -> String {

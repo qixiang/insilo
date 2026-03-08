@@ -971,17 +971,7 @@ fn print_exit_summary(exit_code: i32, elapsed: std::time::Duration) {
         ("", "", "", "", "")
     };
 
-    let secs = elapsed.as_secs();
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    let dur = if h > 0 {
-        format!("{h}h{m}m{s}s")
-    } else if m > 0 {
-        format!("{m}m{s}s")
-    } else {
-        format!("{s}s")
-    };
+    let dur = super::time_fmt::fmt_duration_secs(elapsed.as_secs());
 
     let code_str = if exit_code == 0 {
         format!("{grn}0{rst}")
@@ -1218,18 +1208,10 @@ fn print_startup_banner(
         off.as_str()
     };
     let timeout_str = if let Some(dur) = timeout {
-        let secs = dur.as_secs();
-        let h = secs / 3600;
-        let m = (secs % 3600) / 60;
-        let s = secs % 60;
-        let formatted = if h > 0 {
-            format!("{h}h{m}m")
-        } else if m > 0 {
-            format!("{m}m{s}s")
-        } else {
-            format!("{s}s")
-        };
-        format!("    timeout  {formatted}")
+        format!(
+            "    timeout  {}",
+            super::time_fmt::fmt_duration_secs(dur.as_secs())
+        )
     } else {
         String::new()
     };
