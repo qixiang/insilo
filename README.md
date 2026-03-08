@@ -280,6 +280,7 @@ Zone 3  private / internal IPs   → always blocked (403)
 ```
 
 **Zone 3 ranges** (always blocked):
+- Unspecified/broadcast: `0.0.0.0/8`, `255.255.255.255`, `::`
 - Loopback: `127.0.0.0/8`, `::1`
 - RFC-1918: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`
 - Link-local: `169.254.0.0/16` (includes AWS metadata endpoint)
