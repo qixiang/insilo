@@ -942,6 +942,30 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Redundant allow_hosts entries: if "anthropic.com" is listed, then
+    // "api.anthropic.com" is redundant because subdomain matching already covers it.
+    for (i, host) in cfg.network.allow_hosts.iter().enumerate() {
+        for (j, other) in cfg.network.allow_hosts.iter().enumerate() {
+            if i != j {
+                let h = host.to_ascii_lowercase();
+                let o = other.to_ascii_lowercase();
+                // `host` is a subdomain of `other` (o is shorter, h ends with .o)
+                if h.len() > o.len()
+                    && h.ends_with(o.as_str())
+                    && h.as_bytes()[h.len() - o.len() - 1] == b'.'
+                {
+                    issues.push(Issue {
+                        severity: Severity::Warning,
+                        message: format!(
+                            "network.allow_hosts[{i}] {host:?} is already covered by {other:?} (subdomain match) — redundant"
+                        ),
+                    });
+                    break;
+                }
+            }
+        }
+    }
+
     // Same check for blocked_hosts — IPs are classified by classify_ip() before
     // the blocked_hosts check, so an IP entry would never take effect.
     for (i, entry) in cfg.network.blocked_hosts.iter().enumerate() {
@@ -1056,6 +1080,17 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
                 severity: Severity::Warning,
                 message: format!(
                     "network.zone1_path_rules host {:?} is not in network.allow_hosts — the rule has no effect",
+                    rule.host
+                ),
+            });
+        }
+        // A path rule for a host in blocked_hosts is dead code — blocked_hosts
+        // takes priority over Zone 1 classification.
+        if matches_host_list(&rule.host, &cfg.network.blocked_hosts) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "network.zone1_path_rules[{i}] host {:?} is in network.blocked_hosts — the host is blocked, path rules have no effect",
                     rule.host
                 ),
             });
@@ -1603,6 +1638,34 @@ mod tests {
     }
 
     #[test]
+    fn allow_hosts_subdomain_redundancy_is_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["anthropic.com".into(), "api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("api.anthropic.com")
+                    && i.message.contains("redundant")
+            }),
+            "subdomain covered by parent in allow_hosts should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn allow_hosts_no_subdomain_overlap_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into(), "api.openai.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("redundant") && i.message.contains("allow_hosts")),
+            "unrelated hosts should not trigger redundancy: {issues:?}"
+        );
+    }
+
+    #[test]
     fn capability_without_cap_prefix_is_warning() {
         let mut cfg = base_cfg();
         cfg.security.drop_capabilities = vec!["NET_RAW".into()];
@@ -1702,6 +1765,27 @@ mod tests {
         assert!(issues
             .iter()
             .any(|i| i.severity == Severity::Warning && i.message.contains("duplicate host")));
+    }
+
+    #[test]
+    fn zone1_path_rule_host_in_blocked_hosts_is_warning() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.blocked_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["/v1/messages".into()],
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("zone1_path_rules")
+                    && i.message.contains("blocked_hosts")
+            }),
+            "path rule for a blocked host should warn: {issues:?}"
+        );
     }
 
     #[test]
