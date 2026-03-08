@@ -862,6 +862,26 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Warn when allow_hosts contains IP address literals.  The zone classifier
+    // routes IP-addressed requests directly to classify_ip() (Zone 2 or Zone 3),
+    // bypassing the hostname allowlist entirely — so an IP in allow_hosts would
+    // silently never match any request.
+    for (i, entry) in cfg.network.allow_hosts.iter().enumerate() {
+        if entry.parse::<std::net::IpAddr>().is_ok() {
+            let zone = if insilo_proxy::zone::is_internal_ip(entry.parse().unwrap()) {
+                "Zone 3 (blocked)"
+            } else {
+                "Zone 2 (GET-only)"
+            };
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "network.allow_hosts[{i}] {entry:?} is an IP address — IP-addressed requests bypass the hostname allowlist and are classified as {zone}; use a hostname instead"
+                ),
+            });
+        }
+    }
+
     let mut seen_hosts: Vec<&str> = Vec::new();
     for host in &cfg.network.allow_hosts {
         if seen_hosts.contains(&host.as_str()) {
@@ -2196,6 +2216,38 @@ mod tests {
                 && i.message.contains("zone2_allow_domains[0]")
                 && i.message.contains("empty")
         }));
+    }
+
+    #[test]
+    fn allow_hosts_ip_literal_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["10.0.0.1".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("IP address")
+                && i.message.contains("Zone 3")
+        }));
+    }
+
+    #[test]
+    fn allow_hosts_public_ip_warns_zone2() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["8.8.8.8".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("IP address")
+                && i.message.contains("Zone 2")
+        }));
+    }
+
+    #[test]
+    fn allow_hosts_hostname_no_ip_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("IP address")));
     }
 
     #[test]
