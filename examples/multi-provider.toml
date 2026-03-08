@@ -22,7 +22,9 @@ allow_hosts = [
     # Search APIs
     "api.tavily.com",
     "api.search.brave.com",
-    # Package registries
+]
+# Package registries only need GET access — Zone 2 is sufficient.
+zone2_allow_domains = [
     "registry.npmjs.org",
     "pypi.org",
 ]
