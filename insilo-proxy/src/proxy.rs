@@ -378,6 +378,13 @@ async fn run_mitm(
         let mut sender = sender.clone();
         async move {
             let started = Instant::now();
+            let req_path = req
+                .uri()
+                .path_and_query()
+                .map(|pq| pq.as_str())
+                .unwrap_or("/")
+                .to_string();
+
             // Zone 2: only GET and HEAD allowed inside the tunnel.
             if zone == Zone::Zone2 && req.method() != Method::GET && req.method() != Method::HEAD {
                 warn!(
@@ -390,7 +397,7 @@ async fn run_mitm(
                         zone,
                         req.method().as_str(),
                         &domain,
-                        "/",
+                        &req_path,
                         "method_not_allowed",
                         started,
                     );
@@ -411,7 +418,7 @@ async fn run_mitm(
                                 zone,
                                 req.method().as_str(),
                                 &domain,
-                                "/",
+                                &req_path,
                                 "rate_limited",
                                 started,
                             );
@@ -484,28 +491,21 @@ async fn run_mitm(
                 .await
                 .map_err(|e| ProxyError::Hyper(e.to_string()))?
                 .to_bytes();
-            // Owned string so the borrow of parts.uri is released before we assign to it.
-            let path = parts
-                .uri
-                .path_and_query()
-                .map(|pq| pq.as_str())
-                .unwrap_or("/")
-                .to_string();
             let method_str = parts.method.to_string();
             parts.uri = if upstream_is_h2 {
                 // H2 client needs absolute-form URI so hyper derives :scheme/:authority.
-                format!("https://{domain}{path}")
+                format!("https://{domain}{req_path}")
                     .parse()
                     .unwrap_or_else(|_| "/".parse().unwrap())
             } else {
                 // H1 client needs origin-form URI (path only; Host header carries authority).
-                path.parse().unwrap_or_else(|_| "/".parse().unwrap())
+                req_path.parse().unwrap_or_else(|_| "/".parse().unwrap())
             };
 
             // Zone 1 audit: log every tunnelled request and scan for secret leakage.
             if zone == Zone::Zone1 {
-                info!(host = domain, method = %parts.method, path, "Zone1 MITM request");
-                let mut leaked = vault.detect_leaks(&path);
+                info!(host = domain, method = %parts.method, path = req_path, "Zone1 MITM request");
+                let mut leaked = vault.detect_leaks(&req_path);
                 if let Ok(body_str) = std::str::from_utf8(&body_bytes) {
                     leaked.extend(vault.detect_leaks(body_str));
                     leaked.sort();
@@ -569,7 +569,7 @@ async fn run_mitm(
                     zone,
                     &method_str,
                     &domain,
-                    &path,
+                    &req_path,
                     parts.status.as_u16(),
                     resp_bytes.len(),
                     started,
