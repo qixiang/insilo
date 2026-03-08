@@ -1282,6 +1282,199 @@ fn config_validate_duplicate_hosts() {
 }
 
 #[test]
+fn config_validate_hostname_with_scheme() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\nallow_hosts = [\"https://api.anthropic.com\"]\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i["message"].as_str().unwrap_or("").contains("URL scheme")),
+        "expected URL scheme warning, got: {issues:?}"
+    );
+}
+
+#[test]
+fn config_validate_hostname_with_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\nblocked_hosts = [\"evil.com:443\"]\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| i["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("contains a port")),
+        "expected port warning, got: {issues:?}"
+    );
+}
+
+#[test]
+fn config_validate_hostname_with_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\nallow_hosts = [\"api.anthropic.com/v1/messages\"]\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| i["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("contains a path")),
+        "expected path warning, got: {issues:?}"
+    );
+}
+
+#[test]
+fn config_check_host_classifies_zone1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\nallow_hosts = [\"api.anthropic.com\"]\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args([
+            "config",
+            "check-host",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "api.anthropic.com",
+        ])
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("failed to run insilo");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Zone 1"),
+        "expected Zone 1 classification, got: {stdout}"
+    );
+}
+
+#[test]
+fn config_check_host_classifies_zone3_blocked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\nblocked_hosts = [\"evil.com\"]\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args([
+            "config",
+            "check-host",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "evil.com",
+        ])
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("failed to run insilo");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Zone 3"),
+        "expected Zone 3 classification, got: {stdout}"
+    );
+}
+
+#[test]
+fn config_check_host_multiple_hosts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\nallow_hosts = [\"api.anthropic.com\"]\nzone2_enabled = true\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args([
+            "config",
+            "check-host",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "api.anthropic.com",
+            "example.com",
+        ])
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("failed to run insilo");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Zone 1"),
+        "expected Zone 1 for api.anthropic.com"
+    );
+    assert!(stdout.contains("Zone 2"), "expected Zone 2 for example.com");
+}
+
+#[test]
 fn run_child_exit_code_passthrough() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("insilo.toml");
