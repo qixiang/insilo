@@ -567,16 +567,11 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     }
 
     // Duplicate inherit_env entries.
-    let mut seen_inherit: Vec<&str> = Vec::new();
-    for var in &cfg.sandbox.inherit_env {
-        if seen_inherit.contains(&var.as_str()) {
-            issues.push(Issue {
-                severity: Severity::Warning,
-                message: format!("sandbox.inherit_env contains duplicate entry {var:?}"),
-            });
-        } else {
-            seen_inherit.push(var);
-        }
+    for dup in find_duplicate_strings(&cfg.sandbox.inherit_env) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!("sandbox.inherit_env contains duplicate entry {dup:?}"),
+        });
     }
 
     // Warn about inherit_env variables that are not set in the host environment.
@@ -945,16 +940,11 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     }
 
     // Duplicate entries in allowed_tools.
-    let mut seen_tools: Vec<&str> = Vec::new();
-    for tool in &cfg.gate.allowed_tools {
-        if seen_tools.contains(&tool.as_str()) {
-            issues.push(Issue {
-                severity: Severity::Warning,
-                message: format!("gate.allowed_tools contains duplicate entry {tool:?}"),
-            });
-        } else {
-            seen_tools.push(tool);
-        }
+    for dup in find_duplicate_strings(&cfg.gate.allowed_tools) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!("gate.allowed_tools contains duplicate entry {dup:?}"),
+        });
     }
 
     // ── network ───────────────────────────────────────────────────────────────
@@ -1028,16 +1018,11 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    let mut seen_hosts: Vec<&str> = Vec::new();
-    for host in &cfg.network.allow_hosts {
-        if seen_hosts.contains(&host.as_str()) {
-            issues.push(Issue {
-                severity: Severity::Warning,
-                message: format!("network.allow_hosts contains duplicate entry {host:?}"),
-            });
-        } else {
-            seen_hosts.push(host);
-        }
+    for dup in find_duplicate_strings(&cfg.network.allow_hosts) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!("network.allow_hosts contains duplicate entry {dup:?}"),
+        });
     }
 
     // Redundant allow_hosts entries: if "anthropic.com" is listed, then
@@ -1086,16 +1071,11 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    let mut seen_blocked: Vec<&str> = Vec::new();
-    for host in &cfg.network.blocked_hosts {
-        if seen_blocked.contains(&host.as_str()) {
-            issues.push(Issue {
-                severity: Severity::Warning,
-                message: format!("network.blocked_hosts contains duplicate entry {host:?}"),
-            });
-        } else {
-            seen_blocked.push(host);
-        }
+    for dup in find_duplicate_strings(&cfg.network.blocked_hosts) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!("network.blocked_hosts contains duplicate entry {dup:?}"),
+        });
     }
 
     // Redundant blocked_hosts entries (subdomain already covered by parent).
@@ -1109,16 +1089,11 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         });
     }
 
-    let mut seen_z2_domains: Vec<&str> = Vec::new();
-    for domain in &cfg.network.zone2_allow_domains {
-        if seen_z2_domains.contains(&domain.as_str()) {
-            issues.push(Issue {
-                severity: Severity::Warning,
-                message: format!("network.zone2_allow_domains contains duplicate entry {domain:?}"),
-            });
-        } else {
-            seen_z2_domains.push(domain);
-        }
+    for dup in find_duplicate_strings(&cfg.network.zone2_allow_domains) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!("network.zone2_allow_domains contains duplicate entry {dup:?}"),
+        });
     }
 
     // Redundant zone2_allow_domains entries (subdomain already covered by parent).
@@ -1440,16 +1415,13 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    let mut seen_caps: Vec<&str> = Vec::new();
+    for dup in find_duplicate_strings(&cfg.security.drop_capabilities) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!("security.drop_capabilities contains duplicate entry {dup:?}"),
+        });
+    }
     for cap in &cfg.security.drop_capabilities {
-        if seen_caps.contains(&cap.as_str()) {
-            issues.push(Issue {
-                severity: Severity::Warning,
-                message: format!("security.drop_capabilities contains duplicate entry {cap:?}"),
-            });
-        } else {
-            seen_caps.push(cap);
-        }
         if !cap.starts_with("CAP_") {
             issues.push(Issue {
                 severity: Severity::Warning,
@@ -1585,6 +1557,21 @@ fn find_redundant_subdomains(list: &[String]) -> Vec<(usize, String)> {
         }
     }
     redundant
+}
+
+/// Find duplicate entries in a string list.
+/// Returns the value of each duplicate occurrence (not the first).
+fn find_duplicate_strings(list: &[String]) -> Vec<&str> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut dupes = Vec::new();
+    for item in list {
+        if seen.contains(&item.as_str()) {
+            dupes.push(item.as_str());
+        } else {
+            seen.push(item.as_str());
+        }
+    }
+    dupes
 }
 
 fn find_gate_binary() -> Option<PathBuf> {
@@ -3430,5 +3417,34 @@ mod tests {
         let result = find_redundant_subdomains(&list);
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].0, 1);
+    }
+
+    // ── find_duplicate_strings tests ─────────────────────────────────────────
+
+    #[test]
+    fn find_duplicate_strings_finds_dupes() {
+        let list: Vec<String> = vec!["a".into(), "b".into(), "a".into(), "c".into(), "b".into()];
+        let dupes = find_duplicate_strings(&list);
+        assert_eq!(dupes, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn find_duplicate_strings_no_dupes() {
+        let list: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+        assert!(find_duplicate_strings(&list).is_empty());
+    }
+
+    #[test]
+    fn find_duplicate_strings_empty() {
+        let list: Vec<String> = vec![];
+        assert!(find_duplicate_strings(&list).is_empty());
+    }
+
+    #[test]
+    fn find_duplicate_strings_triple() {
+        // "x" appears 3 times → 2 duplicate occurrences reported
+        let list: Vec<String> = vec!["x".into(), "x".into(), "x".into()];
+        let dupes = find_duplicate_strings(&list);
+        assert_eq!(dupes, vec!["x", "x"]);
     }
 }
