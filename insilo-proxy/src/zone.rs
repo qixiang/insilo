@@ -226,11 +226,20 @@ pub fn matches_any_host(host: &str, list: &[String]) -> bool {
     })
 }
 
-/// Returns true for RFC-1918 private, loopback, link-local, and APIPA ranges.
+/// Returns true for RFC-1918 private, loopback, link-local, unspecified,
+/// broadcast, and APIPA ranges.
 pub fn is_internal_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
+            // Unspecified: 0.0.0.0/8 (RFC 5735 "This Network")
+            if o[0] == 0 {
+                return true;
+            }
+            // Broadcast: 255.255.255.255
+            if v4.is_broadcast() {
+                return true;
+            }
             // Loopback: 127.0.0.0/8
             if o[0] == 127 {
                 return true;
@@ -254,6 +263,10 @@ pub fn is_internal_ip(ip: IpAddr) -> bool {
             false
         }
         IpAddr::V6(v6) => {
+            // Unspecified ::
+            if v6.is_unspecified() {
+                return true;
+            }
             // Loopback ::1
             if v6.is_loopback() {
                 return true;
@@ -322,6 +335,15 @@ mod tests {
         let c = classifier(&[]);
         assert_eq!(c.classify_host("127.0.0.1"), Zone::Zone3);
         assert_eq!(c.classify_host("127.0.0.2"), Zone::Zone3);
+    }
+
+    #[test]
+    fn zone3_unspecified_and_broadcast() {
+        let c = classifier(&[]);
+        assert_eq!(c.classify_host("0.0.0.0"), Zone::Zone3);
+        assert_eq!(c.classify_host("0.0.0.1"), Zone::Zone3);
+        assert_eq!(c.classify_host("255.255.255.255"), Zone::Zone3);
+        assert_eq!(c.classify_host("::"), Zone::Zone3);
     }
 
     #[test]
