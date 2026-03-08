@@ -55,6 +55,42 @@ fn error_response(status: StatusCode, body: &'static str) -> Response<BoxBody> {
         .unwrap()
 }
 
+/// Strip hop-by-hop headers and Zone 2 sensitive headers from an outbound request.
+fn strip_proxy_headers(headers: &mut hyper::header::HeaderMap, zone: Zone) {
+    for name in &[
+        "proxy-connection",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+    ] {
+        headers.remove(*name);
+    }
+    if zone == Zone::Zone2 {
+        for name in STRIP_ZONE2 {
+            headers.remove(*name);
+        }
+    }
+}
+
+/// Zone 1 audit: scan request path and body for real secret values (possible exfiltration).
+fn audit_zone1_leaks(vault: &SecretVault, domain: &str, path: &str, body_bytes: &[u8]) {
+    let mut leaked = vault.detect_leaks(path);
+    if let Ok(body_str) = std::str::from_utf8(body_bytes) {
+        leaked.extend(vault.detect_leaks(body_str));
+        leaked.sort();
+        leaked.dedup();
+    }
+    if !leaked.is_empty() {
+        warn!(
+            host = domain,
+            ?leaked,
+            "Zone1: real secret value in request — possible exfiltration"
+        );
+    }
+}
+
 /// Per-session rate limiter for Zone 2 (public web) requests.
 ///
 /// Tracks cumulative request count and response bytes; both counters are
@@ -461,25 +497,7 @@ async fn run_mitm(
                 }
             }
 
-            // Strip hop-by-hop headers and Zone 2 sensitive headers.
-            {
-                let headers = req.headers_mut();
-                for name in &[
-                    "proxy-connection",
-                    "proxy-authorization",
-                    "te",
-                    "trailers",
-                    "transfer-encoding",
-                    "upgrade",
-                ] {
-                    headers.remove(*name);
-                }
-                if zone == Zone::Zone2 {
-                    for name in STRIP_ZONE2 {
-                        headers.remove(*name);
-                    }
-                }
-            }
+            strip_proxy_headers(req.headers_mut(), zone);
 
             // Secret injection (Zone 1) / auth-header stripping (Zone 2).
             vault.inject_into_request(&mut req, zone);
@@ -505,19 +523,7 @@ async fn run_mitm(
             // Zone 1 audit: log every tunnelled request and scan for secret leakage.
             if zone == Zone::Zone1 {
                 info!(host = domain, method = %parts.method, path = req_path, "Zone1 MITM request");
-                let mut leaked = vault.detect_leaks(&req_path);
-                if let Ok(body_str) = std::str::from_utf8(&body_bytes) {
-                    leaked.extend(vault.detect_leaks(body_str));
-                    leaked.sort();
-                    leaked.dedup();
-                }
-                if !leaked.is_empty() {
-                    warn!(
-                        host = domain,
-                        ?leaked,
-                        "Zone1: real secret value in MITM request — possible exfiltration"
-                    );
-                }
+                audit_zone1_leaks(&vault, &domain, &req_path, &body_bytes);
             }
 
             let upstream_req = Request::from_parts(parts, Full::new(body_bytes));
@@ -615,25 +621,7 @@ async fn handle_plain_http(
     let port = uri.port_u16().unwrap_or(80);
     let upstream = format!("{host}:{port}");
 
-    // Strip hop-by-hop headers and additional Zone 2 sensitive headers.
-    {
-        let headers = req.headers_mut();
-        for name in &[
-            "proxy-connection",
-            "proxy-authorization",
-            "te",
-            "trailers",
-            "transfer-encoding",
-            "upgrade",
-        ] {
-            headers.remove(*name);
-        }
-        if zone == Zone::Zone2 {
-            for name in STRIP_ZONE2 {
-                headers.remove(*name);
-            }
-        }
-    }
+    strip_proxy_headers(req.headers_mut(), zone);
 
     let addr = host_to_addr(&upstream).await?;
     let stream = TcpStream::connect(addr).await.map_err(ProxyError::Io)?;
@@ -664,19 +652,7 @@ async fn handle_plain_http(
     // Zone 1 audit: log every outbound request and scan for secret leakage.
     if zone == Zone::Zone1 {
         info!(host, method = %parts.method, path, "Zone1 request");
-        let mut leaked = vault.detect_leaks(path);
-        if let Ok(body_str) = std::str::from_utf8(&body_bytes) {
-            leaked.extend(vault.detect_leaks(body_str));
-            leaked.sort();
-            leaked.dedup();
-        }
-        if !leaked.is_empty() {
-            warn!(
-                host,
-                ?leaked,
-                "Zone1: real secret value in outbound request — possible exfiltration"
-            );
-        }
+        audit_zone1_leaks(&vault, host, path, &body_bytes);
     }
 
     let client_req = Request::from_parts(parts, Full::new(body_bytes));
