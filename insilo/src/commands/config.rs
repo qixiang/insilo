@@ -154,8 +154,7 @@ fn explain(path: Option<&PathBuf>) -> i32 {
             restrictions.push(format!("max {n} requests"));
         }
         if let Some(b) = cfg.network.zone2_max_bytes {
-            let mb = b as f64 / 1_000_000.0;
-            restrictions.push(format!("max {mb:.1} MB"));
+            restrictions.push(format!("max {}", super::time_fmt::fmt_bytes(b)));
         }
         let extra = if restrictions.is_empty() {
             String::new()
