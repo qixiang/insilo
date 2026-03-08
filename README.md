@@ -74,7 +74,7 @@ make ci                  # fmt-check + clippy + test
 ## Testing
 
 ```bash
-cargo test               # full suite (1022 tests, ~1s)
+cargo test               # full suite (1117 tests, ~1s)
 cargo test -p insilo-proxy # proxy/DNS tests only
 cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 ```
@@ -432,7 +432,8 @@ insilo/
 │           ├── gate.rs       insilo gate {log,stats}
 │           ├── doctor.rs     insilo doctor
 │           ├── clean.rs      insilo clean
-│           └── color.rs      NO_COLOR support
+│           ├── color.rs      NO_COLOR support
+│           └── time_fmt.rs   shared timestamp/duration/byte formatting
 ├── insilo-sandbox/             compute isolation library
 │   └── src/
 │       ├── landlock.rs       Landlock filesystem rules
@@ -442,15 +443,16 @@ insilo/
 │       └── vm.rs             libkrun microVM (feature-gated)
 ├── insilo-proxy/               network control library
 │   └── src/
-│       ├── zone.rs           Zone classification
-│       ├── proxy.rs          HTTP proxy (three-zone)
-│       ├── ca.rs             Ephemeral CA + cert cache
-│       ├── mitm.rs           TLS MITM
-│       ├── secret.rs         Secret vault + substitution
-│       └── dns.rs            DNS filter
+│       ├── zone.rs           Zone classification + subdomain matching
+│       ├── proxy.rs          HTTP proxy (three-zone enforcement)
+│       ├── ca.rs             Ephemeral CA + per-domain cert cache
+│       ├── mitm.rs           TLS MITM (CONNECT interception)
+│       ├── secret.rs         Secret vault + substitution + leak detection
+│       ├── dns.rs            DNS filter (NXDOMAIN for unlisted)
+│       └── access_log.rs     JSONL request logging
 └── insilo-gate/                MCP gate server
     └── src/
-        ├── server.rs         MCP JSON-RPC server
+        ├── main.rs           MCP JSON-RPC server + auto-approve/deny/rate-limit
         └── tui.rs            Terminal approval UI
 ```
 
