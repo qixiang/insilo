@@ -184,24 +184,6 @@ pub fn write_uid_gid_maps(child_pid: u32) -> Result<(), SandboxError> {
 
 // ── Capability helpers ──────────────────────────────────────────────────────
 
-/// Linux capability ABI types (version 3 — 64-bit capability sets).
-#[repr(C)]
-struct CapHeader {
-    version: u32,
-    pid: i32,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CapData {
-    effective: u32,
-    permitted: u32,
-    inheritable: u32,
-}
-
-extern "C" {
-    fn capset(hdrp: *mut CapHeader, datap: *const CapData) -> libc::c_int;
-}
-
 /// Clear all capability sets (effective, permitted, inheritable, ambient) and
 /// reset the `dumpable` flag to 1 (`SUID_DUMP_USER`).
 ///
@@ -224,7 +206,8 @@ extern "C" {
 ///    dumpable to 1 makes `/proc/{pid}/uid_map` owned by the real UID so the
 ///    writer can open and write it.
 pub fn drop_all_capabilities() {
-    const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+    use crate::caps::{capset, CapData, CapHeader, LINUX_CAPABILITY_VERSION_3};
+
     const PR_CAP_AMBIENT: libc::c_int = 47;
     const PR_CAP_AMBIENT_CLEAR_ALL: libc::c_ulong = 4;
 

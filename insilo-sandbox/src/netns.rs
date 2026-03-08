@@ -36,26 +36,6 @@ use crate::error::SandboxError;
 
 // ── Capability helpers ───────────────────────────────────────────────────────
 
-/// Linux capability ABI: header + two data words (version 3).
-/// Matches the kernel's `__user_cap_header_struct` / `__user_cap_data_struct`.
-#[repr(C)]
-struct CapHeader {
-    version: u32,
-    pid: i32,
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct CapData {
-    effective: u32,
-    permitted: u32,
-    inheritable: u32,
-}
-
-extern "C" {
-    fn capget(hdrp: *mut CapHeader, datap: *mut CapData) -> libc::c_int;
-    fn capset(hdrp: *mut CapHeader, datap: *const CapData) -> libc::c_int;
-}
-
 /// Add `CAP_NET_ADMIN` to the current thread's inheritable and ambient
 /// capability sets so that child processes exec'd from the parent (like `ip`
 /// and `nft`) inherit it across `execve()`.
@@ -66,9 +46,9 @@ extern "C" {
 /// Precondition: `CAP_NET_ADMIN` must already be in the *permitted* set.
 /// With `setcap cap_net_admin+ep` on the binary that is guaranteed.
 fn raise_ambient_cap_net_admin() -> Result<(), SandboxError> {
+    use crate::caps::{capget, capset, CapData, CapHeader, LINUX_CAPABILITY_VERSION_3};
+
     const CAP_NET_ADMIN: u32 = 12;
-    // Linux capability ABI version 3 (supports 64-bit cap sets via two u32 words).
-    const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
     // prctl option numbers from <linux/prctl.h>
     const PR_CAP_AMBIENT: libc::c_int = 47;
     const PR_CAP_AMBIENT_RAISE: libc::c_ulong = 2;
