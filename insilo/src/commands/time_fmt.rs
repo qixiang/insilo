@@ -1,4 +1,4 @@
-//! Shared timestamp formatting utilities.
+//! Shared formatting utilities (timestamps, durations, byte counts).
 
 /// Format a Unix timestamp (seconds since epoch) as "YYYY-MM-DD HH:MM:SS UTC".
 ///
@@ -81,6 +81,21 @@ pub fn fmt_duration_secs_spaced(secs: u64) -> String {
     }
 }
 
+/// Format a byte count as a human-readable string using SI units.
+///
+/// Examples: "0 B", "1.5 KB", "2.5 MB", "1.2 GB".
+pub fn fmt_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
+    } else if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{:.1} KB", bytes as f64 / 1_000.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +165,34 @@ mod tests {
     #[test]
     fn duration_spaced_hours() {
         assert_eq!(fmt_duration_secs_spaced(3661), "1h 1m 1s");
+    }
+
+    #[test]
+    fn bytes_zero() {
+        assert_eq!(fmt_bytes(0), "0 B");
+    }
+
+    #[test]
+    fn bytes_small() {
+        assert_eq!(fmt_bytes(512), "512 B");
+        assert_eq!(fmt_bytes(999), "999 B");
+    }
+
+    #[test]
+    fn bytes_kilobytes() {
+        assert_eq!(fmt_bytes(1_000), "1.0 KB");
+        assert_eq!(fmt_bytes(1_500), "1.5 KB");
+    }
+
+    #[test]
+    fn bytes_megabytes() {
+        assert_eq!(fmt_bytes(1_000_000), "1.0 MB");
+        assert_eq!(fmt_bytes(2_500_000), "2.5 MB");
+    }
+
+    #[test]
+    fn bytes_gigabytes() {
+        assert_eq!(fmt_bytes(1_000_000_000), "1.0 GB");
+        assert_eq!(fmt_bytes(1_500_000_000), "1.5 GB");
     }
 }
