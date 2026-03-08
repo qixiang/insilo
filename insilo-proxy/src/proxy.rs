@@ -74,6 +74,24 @@ fn strip_proxy_headers(headers: &mut hyper::header::HeaderMap, zone: Zone) {
     }
 }
 
+/// Collect a response body, truncating Zone 2 responses that exceed the size cap.
+async fn collect_response_body(body: Incoming, zone: Zone) -> Result<Bytes, ProxyError> {
+    let bytes = body
+        .collect()
+        .await
+        .map_err(|e| ProxyError::Hyper(e.to_string()))?
+        .to_bytes();
+    if zone == Zone::Zone2 && bytes.len() > ZONE2_MAX_BYTES {
+        warn!(
+            "Zone2 response too large ({} bytes), truncating",
+            bytes.len()
+        );
+        Ok(bytes.slice(..ZONE2_MAX_BYTES))
+    } else {
+        Ok(bytes)
+    }
+}
+
 /// Zone 1 audit: scan request path and body for real secret values (possible exfiltration).
 fn audit_zone1_leaks(vault: &SecretVault, domain: &str, path: &str, body_bytes: &[u8]) {
     let mut leaked = vault.detect_leaks(path);
@@ -532,27 +550,7 @@ async fn run_mitm(
 
             // Collect response body, capping Zone 2 responses.
             let (parts, body) = upstream_resp.into_parts();
-            let resp_bytes = if zone == Zone::Zone2 {
-                let collected = body
-                    .collect()
-                    .await
-                    .map_err(|e| ProxyError::Hyper(e.to_string()))?
-                    .to_bytes();
-                if collected.len() > ZONE2_MAX_BYTES {
-                    warn!(
-                        "MITM Zone2 response too large ({} bytes), truncating",
-                        collected.len()
-                    );
-                    collected.slice(..ZONE2_MAX_BYTES)
-                } else {
-                    collected
-                }
-            } else {
-                body.collect()
-                    .await
-                    .map_err(|e| ProxyError::Hyper(e.to_string()))?
-                    .to_bytes()
-            };
+            let resp_bytes = collect_response_body(body, zone).await?;
 
             if zone == Zone::Zone1 {
                 info!(
@@ -664,28 +662,7 @@ async fn handle_plain_http(
 
     let (resp_parts, body) = upstream_resp.into_parts();
 
-    // Cap Zone 2 responses.
-    let body_bytes = if zone == Zone::Zone2 {
-        let collected = body
-            .collect()
-            .await
-            .map_err(|e| ProxyError::Hyper(e.to_string()))?
-            .to_bytes();
-        if collected.len() > ZONE2_MAX_BYTES {
-            warn!(
-                "Zone2 response too large ({} bytes), truncating",
-                collected.len()
-            );
-            collected.slice(..ZONE2_MAX_BYTES)
-        } else {
-            collected
-        }
-    } else {
-        body.collect()
-            .await
-            .map_err(|e| ProxyError::Hyper(e.to_string()))?
-            .to_bytes()
-    };
+    let body_bytes = collect_response_body(body, zone).await?;
 
     if zone == Zone::Zone1 {
         info!(host, status = %resp_parts.status, bytes = body_bytes.len(), "Zone1 response");
