@@ -2030,13 +2030,6 @@ mod tests {
 
     // ── proxy session summary helpers ─────────────────────────────────────────
 
-    fn write_proxy_log(path: &std::path::Path, entries: &[serde_json::Value]) {
-        let mut f = std::fs::File::create(path).unwrap();
-        for e in entries {
-            writeln!(f, "{}", serde_json::to_string(e).unwrap()).unwrap();
-        }
-    }
-
     #[test]
     fn proxy_summary_missing_file_is_silent() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2070,7 +2063,7 @@ mod tests {
     fn proxy_summary_counts_correctly() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("insilo-proxy.jsonl");
-        write_proxy_log(
+        write_log(
             &log,
             &[
                 serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.anthropic.com","path":"/v1","status":200,"bytes":512,"duration_ms":100}),
@@ -2086,7 +2079,7 @@ mod tests {
     fn proxy_summary_shows_block_reasons() {
         let tmp = tempfile::tempdir().unwrap();
         let log = tmp.path().join("insilo-proxy.jsonl");
-        write_proxy_log(
+        write_log(
             &log,
             &[
                 serde_json::json!({"ts":1,"zone":1,"method":"GET","host":"api.a.com","path":"/v1","status":200,"bytes":100,"duration_ms":10}),
