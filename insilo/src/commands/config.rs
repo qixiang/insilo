@@ -1095,6 +1095,38 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
                 });
             }
         }
+        // Duplicate paths within the same rule.
+        for (j, path) in rule.paths.iter().enumerate() {
+            for k in 0..j {
+                if rule.paths[k] == *path {
+                    issues.push(Issue {
+                        severity: Severity::Warning,
+                        message: format!(
+                            "network.zone1_path_rules[{i}].paths contains duplicate entry {:?}",
+                            path
+                        ),
+                    });
+                    break;
+                }
+            }
+        }
+        // Overlapping paths: if "/v1" is listed, then "/v1/messages" is redundant
+        // (the zone classifier does prefix matching, so /v1 already covers /v1/messages).
+        for (j, path) in rule.paths.iter().enumerate() {
+            for (k, other) in rule.paths.iter().enumerate() {
+                if j != k && path.starts_with(other.as_str()) && path.len() > other.len() {
+                    // `path` is a sub-path of `other` (e.g. /v1/messages under /v1)
+                    issues.push(Issue {
+                        severity: Severity::Warning,
+                        message: format!(
+                            "network.zone1_path_rules[{i}].paths[{j}] {:?} is already covered by {:?} (prefix match) — redundant",
+                            path, other
+                        ),
+                    });
+                    break;
+                }
+            }
+        }
     }
 
     // Warn about secret values that reference unset environment variables.
@@ -1811,6 +1843,56 @@ mod tests {
         assert!(!issues
             .iter()
             .any(|i| i.message.contains("does not start with")));
+    }
+
+    #[test]
+    fn zone1_path_rule_duplicate_path_is_warning() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["/v1/messages".into(), "/v1/messages".into()],
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("paths")
+                && i.message.contains("duplicate")
+        }));
+    }
+
+    #[test]
+    fn zone1_path_rule_overlapping_paths_is_warning() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["/v1".into(), "/v1/messages".into()],
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| {
+                i.severity == Severity::Warning
+                    && i.message.contains("already covered by")
+                    && i.message.contains("redundant")
+            }),
+            "should warn that /v1/messages is redundant when /v1 is listed: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn zone1_path_rule_non_overlapping_paths_no_warning() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["/v1/messages".into(), "/v1/models".into()],
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(!issues.iter().any(|i| i.message.contains("already covered")));
     }
 
     #[test]
