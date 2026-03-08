@@ -114,7 +114,7 @@ fn explain(path: Option<&PathBuf>) -> i32 {
             println!("  Read-only access: {}", p.display());
         }
     }
-    println!("  System paths ({dim}/usr, /lib, /etc, /proc, /dev{rst}) are read-only.");
+    println!("  System paths ({dim}/usr, /lib, /etc, /proc, /dev, /tmp, /run{rst}) are read-only.");
     println!("  All other filesystem paths are {bold}blocked{rst} by Landlock.");
     println!();
 
@@ -162,6 +162,11 @@ fn explain(path: Option<&PathBuf>) -> i32 {
             format!("  {dim}({}){rst}", restrictions.join(", "))
         };
         println!("  Zone 2 (public web): {bold}enabled{rst} — GET/HEAD only, auth headers stripped{extra}");
+        if !cfg.network.zone2_allow_domains.is_empty() {
+            for d in &cfg.network.zone2_allow_domains {
+                println!("    • {d}");
+            }
+        }
     } else {
         println!("  Zone 2 (public web): {bold}disabled{rst} — no web browsing allowed");
     }
