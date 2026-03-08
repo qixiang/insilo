@@ -367,6 +367,7 @@ pub enum Severity {
     Error,
 }
 
+#[derive(Debug)]
 pub struct Issue {
     pub severity: Severity,
     pub message: String,
@@ -554,6 +555,53 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
                     "sandbox.inherit_env includes {var:?} which looks like a secret — consider using [secrets] instead so the real value never enters the sandbox"
                 ),
             });
+        }
+    }
+
+    // rw_paths that are subdirectories of the workspace are redundant.
+    if let Ok(ws_canon) = cfg.sandbox.workspace.canonicalize() {
+        for (i, p) in cfg.sandbox.rw_paths.iter().enumerate() {
+            if let Ok(p_canon) = p.canonicalize() {
+                if p_canon.starts_with(&ws_canon) {
+                    issues.push(Issue {
+                        severity: Severity::Warning,
+                        message: format!(
+                            "sandbox.rw_paths[{i}] {:?} is inside the workspace {:?} — already read-write, this entry is redundant",
+                            p, cfg.sandbox.workspace,
+                        ),
+                    });
+                }
+            }
+        }
+
+        // read_only_paths inside workspace or rw_paths are overridden by the
+        // read-write Landlock rule (most-permissive access wins at the same level).
+        let rw_canons: Vec<_> = cfg
+            .sandbox
+            .rw_paths
+            .iter()
+            .filter_map(|p| p.canonicalize().ok())
+            .collect();
+        for (i, p) in cfg.sandbox.read_only_paths.iter().enumerate() {
+            if let Ok(p_canon) = p.canonicalize() {
+                if p_canon.starts_with(&ws_canon) {
+                    issues.push(Issue {
+                        severity: Severity::Warning,
+                        message: format!(
+                            "sandbox.read_only_paths[{i}] {:?} is inside the workspace {:?} — it will be read-write, not read-only (Landlock grants the broadest access)",
+                            p, cfg.sandbox.workspace,
+                        ),
+                    });
+                } else if let Some(rw) = rw_canons.iter().find(|rw| p_canon.starts_with(rw)) {
+                    issues.push(Issue {
+                        severity: Severity::Warning,
+                        message: format!(
+                            "sandbox.read_only_paths[{i}] {:?} is inside rw_paths entry {:?} — it will be read-write, not read-only",
+                            p, rw,
+                        ),
+                    });
+                }
+            }
         }
     }
 
@@ -1231,14 +1279,13 @@ mod tests {
 
     #[test]
     fn existing_paths_produce_no_issues() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ro = tmp.path().join("ro");
-        let rw = tmp.path().join("rw");
-        std::fs::create_dir(&ro).unwrap();
-        std::fs::create_dir(&rw).unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let ro = tempfile::tempdir().unwrap();
+        let rw = tempfile::tempdir().unwrap();
         let mut cfg = base_cfg();
-        cfg.sandbox.read_only_paths = vec![ro];
-        cfg.sandbox.rw_paths = vec![rw];
+        cfg.sandbox.workspace = ws.path().to_path_buf();
+        cfg.sandbox.read_only_paths = vec![ro.path().to_path_buf()];
+        cfg.sandbox.rw_paths = vec![rw.path().to_path_buf()];
         assert!(collect_issues(&cfg).is_empty());
     }
 
@@ -2143,6 +2190,69 @@ mod tests {
         assert!(
             !issues.iter().any(|i| i.message.contains("vm_ram_mib")),
             "should not warn about default vm_ram_mib"
+        );
+    }
+
+    #[test]
+    fn rw_path_inside_workspace_is_redundant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let subdir = tmp.path().join("sub");
+        std::fs::create_dir(&subdir).unwrap();
+        let mut cfg = base_cfg();
+        cfg.sandbox.workspace = tmp.path().to_path_buf();
+        cfg.sandbox.rw_paths = vec![subdir];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.message.contains("redundant")),
+            "should warn about redundant rw_path inside workspace: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn read_only_inside_workspace_warns_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let subdir = tmp.path().join("ro");
+        std::fs::create_dir(&subdir).unwrap();
+        let mut cfg = base_cfg();
+        cfg.sandbox.workspace = tmp.path().to_path_buf();
+        cfg.sandbox.read_only_paths = vec![subdir];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("read-write, not read-only")),
+            "should warn that read_only inside workspace is overridden: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn read_only_inside_rw_path_warns_override() {
+        let ws = tempfile::tempdir().unwrap();
+        let rw_dir = tempfile::tempdir().unwrap();
+        let ro_dir = rw_dir.path().join("nested");
+        std::fs::create_dir(&ro_dir).unwrap();
+        let mut cfg = base_cfg();
+        cfg.sandbox.workspace = ws.path().to_path_buf();
+        cfg.sandbox.rw_paths = vec![rw_dir.path().to_path_buf()];
+        cfg.sandbox.read_only_paths = vec![ro_dir];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.message.contains("inside rw_paths")),
+            "should warn that read_only inside rw_paths is overridden: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn rw_path_outside_workspace_no_warning() {
+        let tmp1 = tempfile::tempdir().unwrap();
+        let tmp2 = tempfile::tempdir().unwrap();
+        let mut cfg = base_cfg();
+        cfg.sandbox.workspace = tmp1.path().to_path_buf();
+        cfg.sandbox.rw_paths = vec![tmp2.path().to_path_buf()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues.iter().any(|i| i.message.contains("redundant")),
+            "should not warn about rw_path outside workspace"
         );
     }
 
