@@ -458,6 +458,16 @@ insilo/
 
 ---
 
+## Documentation
+
+| Document | Description |
+|---|---|
+| [User Guide](docs/USER_GUIDE.md) | Installation, configuration, CLI reference, troubleshooting |
+| [Architecture](docs/ARCHITECTURE.md) | Execution flow, crate structure, design decisions |
+| [Contributing](CONTRIBUTING.md) | Build, test, code style, CI, how to add features |
+
+---
+
 ## Security
 
 **Key limitations:**
