@@ -621,6 +621,49 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    // Duplicate rules within auto_approve.
+    for (i, rule) in cfg.gate.auto_approve.iter().enumerate() {
+        for j in 0..i {
+            if rule.action == cfg.gate.auto_approve[j].action
+                && rule.pattern == cfg.gate.auto_approve[j].pattern
+            {
+                let pat = rule
+                    .pattern
+                    .as_deref()
+                    .map_or(String::new(), |p| format!(" (pattern={p:?})"));
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "gate.auto_approve contains duplicate rule for action {:?}{pat}",
+                        rule.action,
+                    ),
+                });
+                break;
+            }
+        }
+    }
+    // Duplicate rules within auto_deny.
+    for (i, rule) in cfg.gate.auto_deny.iter().enumerate() {
+        for j in 0..i {
+            if rule.action == cfg.gate.auto_deny[j].action
+                && rule.pattern == cfg.gate.auto_deny[j].pattern
+            {
+                let pat = rule
+                    .pattern
+                    .as_deref()
+                    .map_or(String::new(), |p| format!(" (pattern={p:?})"));
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "gate.auto_deny contains duplicate rule for action {:?}{pat}",
+                        rule.action,
+                    ),
+                });
+                break;
+            }
+        }
+    }
+
     // Rules that appear in both approve and deny lists (approve wins, probably unintentional).
     for approve in &cfg.gate.auto_approve {
         for deny in &cfg.gate.auto_deny {
@@ -1267,6 +1310,38 @@ mod tests {
         assert!(!issues
             .iter()
             .any(|i| i.message.contains("auto_approve") && i.message.contains("auto_deny")));
+    }
+
+    #[test]
+    fn duplicate_auto_approve_rule_is_warning() {
+        let mut cfg = base_cfg();
+        let rule = GateAutoApproveRule {
+            action: "read_file".into(),
+            pattern: None,
+        };
+        cfg.gate.auto_approve = vec![rule.clone(), rule];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("auto_approve")
+                && i.message.contains("duplicate rule")
+        }));
+    }
+
+    #[test]
+    fn duplicate_auto_deny_rule_is_warning() {
+        let mut cfg = base_cfg();
+        let rule = GateAutoApproveRule {
+            action: "bash".into(),
+            pattern: Some("rm -rf".into()),
+        };
+        cfg.gate.auto_deny = vec![rule.clone(), rule];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Warning
+                && i.message.contains("auto_deny")
+                && i.message.contains("duplicate rule")
+        }));
     }
 
     #[test]
