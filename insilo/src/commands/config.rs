@@ -1200,6 +1200,19 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
             });
         }
     }
+    // allow_hosts entries that are subdomains of a blocked_hosts entry are dead
+    // config — the zone classifier checks blocked_hosts (with subdomain matching)
+    // before allow_hosts, so the host is blocked before it can be classified as Zone 1.
+    for (i, allowed) in cfg.network.allow_hosts.iter().enumerate() {
+        if matches_host_list(allowed, &cfg.network.blocked_hosts) {
+            issues.push(Issue {
+                severity: Severity::Warning,
+                message: format!(
+                    "network.allow_hosts[{i}] {allowed:?} is covered by network.blocked_hosts — it will be blocked (blocked_hosts takes priority)"
+                ),
+            });
+        }
+    }
 
     let mut seen_rule_hosts: Vec<&str> = Vec::new();
     for (i, rule) in cfg.network.zone1_path_rules.iter().enumerate() {
@@ -1626,6 +1639,48 @@ mod tests {
                 .iter()
                 .any(|i| i.message.contains("blocked_hosts") && i.message.contains("overlaps")),
             "subdomain of allow_hosts in blocked_hosts should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn allow_host_covered_by_blocked_hosts_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.example.com".into()];
+        cfg.network.blocked_hosts = vec!["example.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(|i| i.message.contains("allow_hosts[0]")
+                && i.message.contains("covered by")
+                && i.message.contains("blocked_hosts")),
+            "allow_hosts subdomain of blocked_hosts should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn allow_host_exact_match_in_blocked_hosts_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["example.com".into()];
+        cfg.network.blocked_hosts = vec!["example.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(
+                |i| i.message.contains("allow_hosts[0]") && i.message.contains("blocked_hosts")
+            ),
+            "allow_hosts matching blocked_hosts should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn allow_host_not_in_blocked_hosts_no_warning() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.blocked_hosts = vec!["evil.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues.iter().any(
+                |i| i.message.contains("allow_hosts[0]") && i.message.contains("blocked_hosts")
+            ),
+            "unrelated allow/blocked should not warn: {issues:?}"
         );
     }
 
