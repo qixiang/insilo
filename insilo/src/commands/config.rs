@@ -73,8 +73,8 @@ fn diff(path: Option<&PathBuf>) -> i32 {
 }
 
 fn explain(path: Option<&PathBuf>) -> i32 {
-    let cfg = match Config::load(path) {
-        Ok(c) => c,
+    let (cfg, source) = match Config::load_with_source(path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("insilo: {e}");
             return 1;
@@ -89,6 +89,10 @@ fn explain(path: Option<&PathBuf>) -> i32 {
     };
 
     println!("{bold}Security Posture Summary{rst}");
+    match &source {
+        ConfigSource::Defaults => println!("  {dim}config: defaults (no insilo.toml found){rst}"),
+        _ => println!("  {dim}config: {source}{rst}"),
+    }
     if let Some(ref name) = cfg.sandbox.name {
         println!("  Session: {bold}{name}{rst}");
     }
@@ -279,13 +283,20 @@ fn explain(path: Option<&PathBuf>) -> i32 {
 }
 
 fn check_host(path: Option<&PathBuf>, hosts: &[String]) -> i32 {
-    let cfg = match Config::load(path) {
-        Ok(c) => c,
+    let (cfg, source) = match Config::load_with_source(path) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("insilo: {e}");
             return 1;
         }
     };
+
+    match &source {
+        ConfigSource::Defaults => {
+            eprintln!("# config: defaults (no insilo.toml found)")
+        }
+        _ => eprintln!("# config: {source}"),
+    }
 
     let zone1_path_rules: Vec<insilo_proxy::zone::Zone1PathRule> = cfg
         .network
