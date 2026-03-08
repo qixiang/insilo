@@ -207,28 +207,41 @@ fn check_kernel(major: u32, minor: u32) -> Check {
 }
 
 fn check_landlock(major: u32, minor: u32) -> Check {
-    let (abi, status) = if major > 6 || (major == 6 && minor >= 2) {
-        (3, Status::Ok)
+    // Landlock ABI versions by kernel:
+    //   ABI 1: 5.13  — basic filesystem access control
+    //   ABI 2: 5.19  — REFER (cross-directory rename)
+    //   ABI 3: 6.2   — TRUNCATE
+    //   ABI 4: 6.4   — network access control (TCP bind/connect)
+    //   ABI 5: 6.7   — IOCTL_DEV
+    let abi = if major > 6 || (major == 6 && minor >= 7) {
+        5
+    } else if major == 6 && minor >= 4 {
+        4
+    } else if major == 6 && minor >= 2 {
+        3
     } else if major == 5 && minor >= 19 {
-        (2, Status::Ok)
+        2
     } else if major > 5 || (major == 5 && minor >= 13) {
-        (1, Status::Warning)
+        1
     } else {
-        (0, Status::Error)
+        0
     };
 
     match abi {
         0 => Check::error("landlock", "not supported", "kernel 5.13+ required"),
-        1 => Check::warn(
-            "landlock",
-            "ABI 1",
-            "partial (upgrade to 5.19+ for ABI 2, 6.2+ for ABI 3)",
-        ),
+        1 => Check::warn("landlock", "ABI 1", "partial (upgrade to 5.19+ for ABI 2)"),
         2 => Check::ok("landlock", "ABI 2", "good (upgrade to 6.2+ for ABI 3)"),
-        _ => {
-            let _ = status;
-            Check::ok("landlock", "ABI 3", "full filesystem isolation supported")
-        }
+        3 => Check::ok(
+            "landlock",
+            "ABI 3",
+            "filesystem isolation (upgrade to 6.4+ for ABI 4 network)",
+        ),
+        4 => Check::ok("landlock", "ABI 4", "filesystem + network isolation"),
+        _ => Check::ok(
+            "landlock",
+            "ABI 5",
+            "full isolation (filesystem + network + ioctl)",
+        ),
     }
 }
 
@@ -543,6 +556,27 @@ mod tests {
         let c = check_landlock(6, 2);
         assert_eq!(c.status, Status::Ok);
         assert!(c.value.contains("ABI 3"));
+    }
+
+    #[test]
+    fn landlock_check_abi4_is_ok() {
+        let c = check_landlock(6, 4);
+        assert_eq!(c.status, Status::Ok);
+        assert!(c.value.contains("ABI 4"));
+    }
+
+    #[test]
+    fn landlock_check_abi5_is_ok() {
+        let c = check_landlock(6, 7);
+        assert_eq!(c.status, Status::Ok);
+        assert!(c.value.contains("ABI 5"));
+    }
+
+    #[test]
+    fn landlock_check_future_kernel_is_abi5() {
+        let c = check_landlock(7, 0);
+        assert_eq!(c.status, Status::Ok);
+        assert!(c.value.contains("ABI 5"));
     }
 
     #[test]
