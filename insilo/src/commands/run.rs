@@ -364,7 +364,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             .network
             .zone1_path_rules
             .iter_mut()
-            .find(|r| r.host == host)
+            .find(|r| r.host.eq_ignore_ascii_case(&host))
         {
             for p in &paths {
                 if !existing.paths.contains(p) {

@@ -132,7 +132,7 @@ fn explain(path: Option<&PathBuf>) -> i32 {
                 .network
                 .zone1_path_rules
                 .iter()
-                .filter(|r| r.host == *host)
+                .filter(|r| r.host.eq_ignore_ascii_case(host))
                 .flat_map(|r| r.paths.iter().map(String::as_str))
                 .collect();
             if rules.is_empty() {
