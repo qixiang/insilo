@@ -1632,6 +1632,122 @@ fn config_validate_zone1_path_rule_missing_leading_slash() {
 }
 
 #[test]
+fn config_validate_unknown_capability() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            concat!(
+                "[sandbox]\nworkspace = {:?}\n",
+                "[network]\n[secrets]\n",
+                "[security]\nseccomp = true\ndrop_capabilities = [\"CAP_NONEXISTENT\"]\n",
+                "[gate]\nenabled = false\n",
+            ),
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| {
+            i["severity"] == "warning"
+                && i["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("not a recognized")
+        }),
+        "expected warning about unrecognized capability: {stdout}"
+    );
+}
+
+#[test]
+fn config_validate_empty_secret_value() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            concat!(
+                "[sandbox]\nworkspace = {:?}\n",
+                "[network]\nallow_hosts = [\"api.example.com\"]\n",
+                "[secrets]\nAPI_KEY = \"\"\n",
+                "[security]\nseccomp = true\n",
+                "[gate]\nenabled = false\n",
+            ),
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| {
+            i["severity"] == "warning"
+                && i["message"].as_str().unwrap_or("").contains("empty value")
+        }),
+        "expected warning about empty secret value: {stdout}"
+    );
+}
+
+#[test]
+fn config_validate_allow_host_covered_by_blocked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            concat!(
+                "[sandbox]\nworkspace = {:?}\n",
+                "[network]\nallow_hosts = [\"api.example.com\"]\nblocked_hosts = [\"example.com\"]\n",
+                "[secrets]\n[security]\nseccomp = true\n",
+                "[gate]\nenabled = false\n",
+            ),
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| {
+            i["severity"] == "warning"
+                && i["message"].as_str().unwrap_or("").contains("covered by")
+                && i["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("blocked_hosts")
+        }),
+        "expected warning about allow_hosts covered by blocked_hosts: {stdout}"
+    );
+}
+
+#[test]
 fn config_validate_json_includes_config_source() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("insilo.toml");
