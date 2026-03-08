@@ -299,8 +299,8 @@ Agent sends: Authorization: Bearer sk-placeholder-ANTHROPIC_API_KEY
 Proxy sends: Authorization: Bearer sk-ant-<real value>   (Zone 1 only)
 ```
 
-Zone 2 requests always have `Authorization`, `Cookie`, and `X-Api-Key` headers
-stripped — even if the agent tries to send a real secret.
+Zone 2 requests always have `Authorization`, `Cookie`, `X-Api-Key`, and
+`X-Auth-Token` headers stripped — even if the agent tries to send a real secret.
 
 ---
 
