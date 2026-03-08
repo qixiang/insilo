@@ -1030,10 +1030,8 @@ fn print_startup_banner(
     );
     if let Some(src) = config_source {
         match src {
-            crate::config::ConfigSource::Explicit(p) => {
-                let _ = writeln!(err, "  {dim}config {}{rst}", p.display());
-            }
-            crate::config::ConfigSource::Discovered(p) => {
+            crate::config::ConfigSource::Explicit(p)
+            | crate::config::ConfigSource::Discovered(p) => {
                 let _ = writeln!(err, "  {dim}config {}{rst}", p.display());
             }
             crate::config::ConfigSource::Defaults => {
@@ -1342,70 +1340,26 @@ fn run_default(
         .map_err(|e| warn!("proxy access log open failed: {e}"))
         .ok();
 
+    let mut child = child;
+    let child_id = child.id();
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
 
-    let exit_code = rt.block_on(async move {
-        let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
-        let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
-
-        serve_on_listener(
-            proxy_listener,
-            classifier.clone(),
-            vault,
-            ca,
-            access_log,
-            zone2_limiter.clone(),
-        );
-        serve_on_socket(dns_socket, DnsFilter::new(classifier));
-
-        let mut child = child;
-        let child_id = child.id();
-
-        // Forward SIGTERM to the child so `kill <parent>` terminates
-        // the sandboxed process gracefully.
-        let sigterm_child = child_id;
-        tokio::spawn(async move {
-            if let Ok(mut sig) =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            {
-                sig.recv().await;
-                debug!("SIGTERM received, forwarding to child {sigterm_child}");
-                kill_child_graceful(sigterm_child);
-            }
-        });
-        let wait_handle = tokio::task::spawn_blocking(move || child.wait());
-
-        let exit_status_to_code = |status: std::process::ExitStatus| -> i32 {
-            use std::os::unix::process::ExitStatusExt;
-            if let Some(code) = status.code() {
-                code
-            } else if let Some(sig) = status.signal() {
-                debug!(signal = sig, "child killed by signal");
-                128 + sig
-            } else {
-                1
-            }
-        };
-
-        if let Some(dur) = timeout {
-            tokio::select! {
-                result = wait_handle => {
-                    let status = result??;
-                    Ok::<i32, anyhow::Error>(exit_status_to_code(status))
-                }
-                _ = tokio::time::sleep(dur) => {
-                    eprintln!("insilo: --timeout reached, terminating sandbox");
-                    kill_child_graceful(child_id);
-                    Ok(124) // same as `timeout` command
-                }
-            }
-        } else {
-            let status = wait_handle.await??;
-            Ok(exit_status_to_code(status))
-        }
-    })?;
+    let exit_code = rt.block_on(run_parent_async(
+        proxy_std,
+        dns_std,
+        classifier,
+        vault,
+        ca,
+        access_log,
+        zone2_limiter,
+        child_id,
+        move || Ok(exit_status_to_code(child.wait()?)),
+        timeout,
+        "sandbox",
+    ))?;
 
     drop(ca_file);
     Ok(exit_code)
@@ -1422,6 +1376,22 @@ fn ignore_sigint() {
         nix::libc::signal(nix::libc::SIGINT, nix::libc::SIG_IGN);
     }
     debug!("SIGINT ignored in parent (child handles Ctrl+C)");
+}
+
+/// Convert a `std::process::ExitStatus` to an exit code.
+///
+/// - Normal exit: use the exit code directly.
+/// - Killed by signal: return 128 + signal number (standard Unix convention).
+fn exit_status_to_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    if let Some(code) = status.code() {
+        code
+    } else if let Some(sig) = status.signal() {
+        debug!(signal = sig, "child killed by signal");
+        128 + sig
+    } else {
+        1
+    }
 }
 
 /// Convert a nix `WaitStatus` to an exit code.
@@ -1460,6 +1430,68 @@ fn kill_child_graceful(pid: u32) {
     }
     eprintln!("insilo: child did not exit after SIGTERM, sending SIGKILL");
     let _ = kill(nix_pid, Signal::SIGKILL);
+}
+
+/// Parent-side async logic shared across all isolation modes.
+///
+/// Starts the proxy and DNS servers, forwards SIGTERM to the child, waits for
+/// the child (with optional timeout), and returns the exit code.
+#[allow(clippy::too_many_arguments)]
+async fn run_parent_async(
+    proxy_std: std::net::TcpListener,
+    dns_std: std::net::UdpSocket,
+    classifier: ZoneClassifier,
+    vault: Arc<SecretVault>,
+    ca: Arc<CaConfig>,
+    access_log: Option<insilo_proxy::access_log::AccessLog>,
+    zone2_limiter: Option<Arc<Zone2Limiter>>,
+    child_pid: u32,
+    wait_fn: impl FnOnce() -> anyhow::Result<i32> + Send + 'static,
+    timeout: Option<std::time::Duration>,
+    timeout_label: &str,
+) -> anyhow::Result<i32> {
+    let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
+    let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
+
+    serve_on_listener(
+        proxy_listener,
+        classifier.clone(),
+        vault,
+        ca,
+        access_log,
+        zone2_limiter,
+    );
+    serve_on_socket(dns_socket, DnsFilter::new(classifier));
+
+    let sigterm_child = child_pid;
+    tokio::spawn(async move {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+            debug!("SIGTERM received, forwarding to child {sigterm_child}");
+            kill_child_graceful(sigterm_child);
+        }
+    });
+
+    let wait_handle = tokio::task::spawn_blocking(wait_fn);
+
+    if let Some(dur) = timeout {
+        tokio::select! {
+            result = wait_handle => {
+                let code = result??;
+                Ok(code)
+            }
+            _ = tokio::time::sleep(dur) => {
+                eprintln!("insilo: --timeout reached, terminating {timeout_label}");
+                kill_child_graceful(child_pid);
+                Ok(124)
+            }
+        }
+    } else {
+        let code = wait_handle.await??;
+        Ok(code)
+    }
 }
 
 // ── Network namespace: nix::fork() directly to avoid deadlock ──────────────────────────
@@ -1629,64 +1661,27 @@ fn run_with_namespace(
                 .map_err(|e| anyhow::anyhow!("parent ready signal: {e}"))?;
             drop(parent_rdy.parent_write);
 
-            // Start the tokio runtime and serve proxy + DNS.
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()?;
-
             let access_log = AccessLog::open(&workspace.join("insilo-proxy.jsonl"))
                 .map_err(|e| warn!("proxy access log open failed: {e}"))
                 .ok();
 
-            let exit_code = rt.block_on(async move {
-                let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
-                let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
 
-                serve_on_listener(
-                    proxy_listener,
-                    classifier.clone(),
-                    vault,
-                    ca,
-                    access_log,
-                    zone2_limiter.clone(),
-                );
-                serve_on_socket(dns_socket, DnsFilter::new(classifier));
-
-                // Forward SIGTERM to the child so `kill <parent>` terminates
-                // the sandboxed process gracefully.
-                let sigterm_child = child_pid;
-                tokio::spawn(async move {
-                    if let Ok(mut sig) =
-                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    {
-                        sig.recv().await;
-                        debug!("SIGTERM received, forwarding to child {sigterm_child}");
-                        kill_child_graceful(sigterm_child);
-                    }
-                });
-
-                // Wait for the child without blocking the async runtime.
-                let wait_handle = tokio::task::spawn_blocking(move || {
-                    nix::sys::wait::waitpid(child_pid_nix, None)
-                });
-
-                if let Some(dur) = timeout {
-                    tokio::select! {
-                        result = wait_handle => {
-                            let status = result??;
-                            Ok::<i32, anyhow::Error>(wait_status_to_code(status))
-                        }
-                        _ = tokio::time::sleep(dur) => {
-                            eprintln!("insilo: --timeout reached, terminating sandbox");
-                            kill_child_graceful(child_pid);
-                            Ok(124)
-                        }
-                    }
-                } else {
-                    let status = wait_handle.await??;
-                    Ok(wait_status_to_code(status))
-                }
-            })?;
+            let exit_code = rt.block_on(run_parent_async(
+                proxy_std,
+                dns_std,
+                classifier,
+                vault,
+                ca,
+                access_log,
+                zone2_limiter,
+                child_pid,
+                move || Ok(wait_status_to_code(nix::sys::wait::waitpid(child_pid_nix, None)?)),
+                timeout,
+                "sandbox",
+            ))?;
 
             // Clean up the host-side veth interface.
             ns.teardown_parent_side();
@@ -1873,62 +1868,27 @@ fn run_with_vm(
                 .map_err(|e| anyhow::anyhow!("parent ready signal: {e}"))?;
             drop(parent_rdy.parent_write);
 
-            // Start tokio and serve proxy + DNS.
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()?;
-
             let access_log = AccessLog::open(&workspace.join("insilo-proxy.jsonl"))
                 .map_err(|e| warn!("proxy access log open failed: {e}"))
                 .ok();
 
-            let exit_code = rt.block_on(async move {
-                let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
-                let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
 
-                serve_on_listener(
-                    proxy_listener,
-                    classifier.clone(),
-                    vault,
-                    ca,
-                    access_log,
-                    zone2_limiter.clone(),
-                );
-                serve_on_socket(dns_socket, DnsFilter::new(classifier));
-
-                // Forward SIGTERM to the child.
-                let sigterm_child = child_pid;
-                tokio::spawn(async move {
-                    if let Ok(mut sig) =
-                        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    {
-                        sig.recv().await;
-                        debug!("SIGTERM received, forwarding to VM child {sigterm_child}");
-                        kill_child_graceful(sigterm_child);
-                    }
-                });
-
-                let wait_handle = tokio::task::spawn_blocking(move || {
-                    nix::sys::wait::waitpid(child_pid_nix, None)
-                });
-
-                if let Some(dur) = timeout {
-                    tokio::select! {
-                        result = wait_handle => {
-                            let status = result??;
-                            Ok::<i32, anyhow::Error>(wait_status_to_code(status))
-                        }
-                        _ = tokio::time::sleep(dur) => {
-                            eprintln!("insilo: --timeout reached, terminating VM");
-                            kill_child_graceful(child_pid);
-                            Ok(124)
-                        }
-                    }
-                } else {
-                    let status = wait_handle.await??;
-                    Ok(wait_status_to_code(status))
-                }
-            })?;
+            let exit_code = rt.block_on(run_parent_async(
+                proxy_std,
+                dns_std,
+                classifier,
+                vault,
+                ca,
+                access_log,
+                zone2_limiter,
+                child_pid,
+                move || Ok(wait_status_to_code(nix::sys::wait::waitpid(child_pid_nix, None)?)),
+                timeout,
+                "VM",
+            ))?;
 
             // Clean up namespace resources if used.
             if let Some(ref ns_setup) = ns {
