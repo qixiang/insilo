@@ -1016,8 +1016,8 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     // bypassing the hostname allowlist entirely — so an IP in allow_hosts would
     // silently never match any request.
     for (i, entry) in cfg.network.allow_hosts.iter().enumerate() {
-        if entry.parse::<std::net::IpAddr>().is_ok() {
-            let zone = if insilo_proxy::zone::is_internal_ip(entry.parse().unwrap()) {
+        if let Ok(ip) = entry.parse::<std::net::IpAddr>() {
+            let zone = if insilo_proxy::zone::is_internal_ip(ip) {
                 "Zone 3 (blocked)"
             } else {
                 "Zone 2 (GET-only)"
