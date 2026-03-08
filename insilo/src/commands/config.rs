@@ -935,22 +935,14 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         });
     }
 
-    // Zone 1 path rules: host must appear in allow_hosts (case-insensitive).
-    let allow_lower: Vec<String> = cfg
-        .network
-        .allow_hosts
-        .iter()
-        .map(|h| h.to_ascii_lowercase())
-        .collect();
-
-    // blocked_hosts that also appear in allow_hosts (blocked wins, probably unintentional).
+    // blocked_hosts that overlap with allow_hosts (exact or subdomain match).
+    // blocked_hosts wins at runtime, so the allow_hosts entry is ineffective.
     for blocked in &cfg.network.blocked_hosts {
-        let b_lower = blocked.to_ascii_lowercase();
-        if allow_lower.contains(&b_lower) {
+        if matches_host_list(blocked, &cfg.network.allow_hosts) {
             issues.push(Issue {
                 severity: Severity::Warning,
                 message: format!(
-                    "{blocked:?} appears in both network.allow_hosts and network.blocked_hosts — it will be blocked (blocked_hosts takes priority)"
+                    "{blocked:?} in network.blocked_hosts overlaps with network.allow_hosts — it will be blocked (blocked_hosts takes priority)"
                 ),
             });
         }
@@ -958,8 +950,7 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
 
     let mut seen_rule_hosts: Vec<&str> = Vec::new();
     for (i, rule) in cfg.network.zone1_path_rules.iter().enumerate() {
-        let rule_lower = rule.host.to_ascii_lowercase();
-        if !allow_lower.iter().any(|h| h == &rule_lower) {
+        if !matches_host_list(&rule.host, &cfg.network.allow_hosts) {
             issues.push(Issue {
                 severity: Severity::Warning,
                 message: format!(
@@ -1019,14 +1010,14 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    // zone2_allow_domains entries that also appear in allow_hosts are Zone 1 — the zone2 entry has no effect.
+    // zone2_allow_domains entries that match allow_hosts (exact or subdomain)
+    // are Zone 1 at runtime — the zone2 entry has no effect.
     for domain in &cfg.network.zone2_allow_domains {
-        let d_lower = domain.to_ascii_lowercase();
-        if allow_lower.contains(&d_lower) {
+        if matches_host_list(domain, &cfg.network.allow_hosts) {
             issues.push(Issue {
                 severity: Severity::Warning,
                 message: format!(
-                    "{domain:?} is in both network.allow_hosts (Zone 1) and network.zone2_allow_domains — Zone 1 takes priority, the zone2 entry has no effect"
+                    "{domain:?} in network.zone2_allow_domains overlaps with network.allow_hosts (Zone 1) — Zone 1 takes priority, the zone2 entry has no effect"
                 ),
             });
         }
@@ -1181,6 +1172,16 @@ fn has_glob_chars(s: &str) -> bool {
     s.contains(['*', '?', '['])
 }
 
+/// Check if `host` matches any entry in `list` using the same suffix matching
+/// logic as the zone classifier (exact match or subdomain of a listed entry).
+fn matches_host_list(host: &str, list: &[String]) -> bool {
+    let lower = host.to_ascii_lowercase();
+    list.iter().any(|h| {
+        let h = h.to_ascii_lowercase();
+        lower == h || lower.ends_with(&format!(".{h}"))
+    })
+}
+
 fn find_gate_binary() -> Option<PathBuf> {
     super::doctor::find_gate_binary()
 }
@@ -1307,6 +1308,53 @@ mod tests {
         cfg.network.blocked_hosts = vec!["evil.com".into()];
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("blocked_hosts")));
+    }
+
+    #[test]
+    fn blocked_host_subdomain_of_allow_host_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["anthropic.com".into()];
+        cfg.network.blocked_hosts = vec!["api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.message.contains("blocked_hosts") && i.message.contains("overlaps")),
+            "subdomain of allow_hosts in blocked_hosts should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn zone2_subdomain_of_allow_host_warns() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["anthropic.com".into()];
+        cfg.network.zone2_allow_domains = vec!["api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(
+            issues.iter().any(
+                |i| i.message.contains("zone2_allow_domains") && i.message.contains("overlaps")
+            ),
+            "subdomain of allow_hosts in zone2_allow_domains should warn: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn path_rule_subdomain_of_allow_host_is_valid() {
+        // allow_hosts = ["anthropic.com"], path rule for "api.anthropic.com"
+        // should be fine — api.anthropic.com IS Zone 1 via suffix match.
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![crate::config::Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["/v1/messages".into()],
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(
+            !issues
+                .iter()
+                .any(|i| i.message.contains("not in network.allow_hosts")),
+            "path rule for subdomain of allow_hosts should be valid: {issues:?}"
+        );
     }
 
     #[test]
