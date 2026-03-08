@@ -225,16 +225,12 @@ fn cmd_log(
 
     // ── Follow mode ──────────────────────────────────────────────────────────
     let mut proxy_pos = if include_proxy {
-        std::fs::read_to_string(&proxy_path)
-            .map(|c| c.len() as u64)
-            .unwrap_or(0)
+        std::fs::metadata(&proxy_path).map(|m| m.len()).unwrap_or(0)
     } else {
         0
     };
     let mut gate_pos = if include_gate {
-        std::fs::read_to_string(&gate_path)
-            .map(|c| c.len() as u64)
-            .unwrap_or(0)
+        std::fs::metadata(&gate_path).map(|m| m.len()).unwrap_or(0)
     } else {
         0
     };
@@ -399,8 +395,13 @@ fn print_merged_entry(out: &mut impl Write, entry: &MergedEntry, color: bool) {
             let action = val["action"].as_str().unwrap_or("?");
             let details = val["details"].as_str().unwrap_or("");
             let decision = val["decision"].as_str().unwrap_or("?");
-            let detail_short = if details.len() > 50 {
-                format!("{}…", &details[..49])
+            let detail_short = if details.chars().count() > 50 {
+                let end = details
+                    .char_indices()
+                    .nth(49)
+                    .map(|(i, _)| i)
+                    .unwrap_or(details.len());
+                format!("{}…", &details[..end])
             } else {
                 details.to_string()
             };

@@ -562,7 +562,12 @@ fn print_entry(out: &mut impl Write, line: &str, color: bool) {
     // First line of details, truncated to 60 chars.
     let detail_line = details.lines().next().unwrap_or("");
     let detail_display = if detail_line.chars().count() > 60 {
-        format!("{}…", &detail_line[..59])
+        let end = detail_line
+            .char_indices()
+            .nth(59)
+            .map(|(i, _)| i)
+            .unwrap_or(detail_line.len());
+        format!("{}…", &detail_line[..end])
     } else {
         detail_line.to_owned()
     };

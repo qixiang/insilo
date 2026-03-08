@@ -508,7 +508,12 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         for val in display_cfg.secrets.values_mut() {
             let len = val.len();
             if len > 4 {
-                *val = format!("{}…({len} chars)", &val[..4]);
+                let end = val
+                    .char_indices()
+                    .nth(4)
+                    .map(|(i, _)| i)
+                    .unwrap_or(val.len());
+                *val = format!("{}…({len} chars)", &val[..end]);
             } else {
                 *val = format!("…({len} chars)");
             }
