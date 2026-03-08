@@ -1475,6 +1475,60 @@ fn config_check_host_multiple_hosts() {
 }
 
 #[test]
+fn doctor_with_invalid_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(&cfg_path, "this is not valid toml {{{{").unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["doctor", "--config"])
+        .arg(&cfg_path)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("failed to run insilo");
+    // Should exit 1 because config load fails.
+    assert_eq!(
+        output.status.code().unwrap_or(0),
+        1,
+        "doctor should fail with invalid config"
+    );
+}
+
+// ── insilo config explain ────────────────────────────────────────────────────
+
+#[test]
+fn config_explain_shows_config_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "[sandbox]\nworkspace = {:?}\n[network]\nallow_hosts = [\"api.anthropic.com\"]\n",
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "explain", "--config"])
+        .arg(&cfg_path)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("failed to run insilo");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("config:"),
+        "explain should show config source"
+    );
+    assert!(
+        stdout.contains("Security Posture"),
+        "explain should show security summary"
+    );
+    assert!(stdout.contains("Zone 1"), "explain should describe zones");
+}
+
+#[test]
 fn run_child_exit_code_passthrough() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("insilo.toml");
