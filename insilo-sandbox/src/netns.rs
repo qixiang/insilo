@@ -402,4 +402,18 @@ mod tests {
         assert!(a.veth_host.starts_with("insilo-h-"));
         assert!(a.veth_sand.starts_with("insilo-s-"));
     }
+
+    #[test]
+    fn sandbox_subnet_slash30() {
+        let ns = NetnsSetup::new(8080, 5353);
+        // host_ip=10.9.0.1, prefix_len=30 → network=10.9.0.0/30
+        assert_eq!(ns.sandbox_subnet(), "10.9.0.0/30");
+    }
+
+    #[test]
+    fn sandbox_subnet_custom_prefix() {
+        let mut ns = NetnsSetup::new(8080, 5353);
+        ns.prefix_len = 24;
+        assert_eq!(ns.sandbox_subnet(), "10.9.0.0/24");
+    }
 }
