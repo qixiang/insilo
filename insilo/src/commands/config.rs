@@ -874,6 +874,20 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
                 ),
             });
         }
+        // Paths should start with "/" — HTTP request paths always do, so
+        // "v1/messages" would silently fail to match "/v1/messages".
+        for (j, path) in rule.paths.iter().enumerate() {
+            if !path.starts_with('/') {
+                issues.push(Issue {
+                    severity: Severity::Warning,
+                    message: format!(
+                        "network.zone1_path_rules[{i}].paths[{j}] {:?} does not start with \"/\" — HTTP paths always start with \"/\", did you mean {:?}?",
+                        path,
+                        format!("/{path}"),
+                    ),
+                });
+            }
+        }
     }
 
     // Warn about secret values that reference unset environment variables.
@@ -1476,6 +1490,36 @@ mod tests {
         assert!(!issues
             .iter()
             .any(|i| i.message.contains("empty paths list")));
+    }
+
+    #[test]
+    fn zone1_path_rule_path_without_leading_slash_is_warning() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["v1/messages".into()],
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| i.severity == Severity::Warning
+            && i.message.contains("does not start with")
+            && i.message.contains("\"/v1/messages\"")));
+    }
+
+    #[test]
+    fn zone1_path_rule_path_with_leading_slash_is_ok() {
+        use crate::config::Zone1PathRule;
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into()];
+        cfg.network.zone1_path_rules = vec![Zone1PathRule {
+            host: "api.anthropic.com".into(),
+            paths: vec!["/v1/messages".into(), "/v1/models".into()],
+        }];
+        let issues = collect_issues(&cfg);
+        assert!(!issues
+            .iter()
+            .any(|i| i.message.contains("does not start with")));
     }
 
     #[test]

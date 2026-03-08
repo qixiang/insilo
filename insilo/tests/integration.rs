@@ -1591,3 +1591,42 @@ fn run_child_exit_code_passthrough() {
     let code = output.status.code().unwrap_or(-1);
     assert_eq!(code, 42, "expected exit code 42, got {code}");
 }
+
+#[test]
+fn config_validate_zone1_path_rule_missing_leading_slash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            concat!(
+                "[sandbox]\nworkspace = {:?}\n",
+                "[network]\nallow_hosts = [\"api.anthropic.com\"]\n",
+                "[[network.zone1_path_rules]]\nhost = \"api.anthropic.com\"\npaths = [\"v1/messages\"]\n",
+                "[secrets]\n[security]\nseccomp = true\n[gate]\nenabled = false\n",
+            ),
+            tmp.path()
+        ),
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args(["config", "validate", "--json", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("failed to run insilo");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let issues = parsed["issues"].as_array().unwrap();
+    assert!(
+        issues.iter().any(|i| {
+            i["severity"] == "warning"
+                && i["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("does not start with")
+        }),
+        "expected warning about path not starting with /"
+    );
+}
