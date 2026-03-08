@@ -1342,7 +1342,14 @@ fn run_default(
         });
     }
 
-    let child = cmd.spawn()?;
+    let child = cmd.spawn().map_err(|e| {
+        let prog = cmd.get_program().to_string_lossy().to_string();
+        if e.kind() == std::io::ErrorKind::NotFound {
+            anyhow::anyhow!("command {prog:?} not found — is it installed and on PATH?")
+        } else {
+            anyhow::anyhow!("failed to spawn {prog:?}: {e}")
+        }
+    })?;
 
     // Ignore SIGINT in the parent so Ctrl+C goes to the child (same
     // process group) and we stay alive to run cleanup.
@@ -1592,7 +1599,12 @@ fn run_with_namespace(
             // Replace this process with the sandboxed command.
             // cmd.exec() only returns if exec itself fails.
             let err = cmd.exec();
-            eprintln!("insilo: exec failed: {err}");
+            let prog = cmd.get_program().to_string_lossy();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                eprintln!("insilo: command {prog:?} not found — is it installed and on PATH?");
+            } else {
+                eprintln!("insilo: exec {prog:?} failed: {err}");
+            }
             std::process::exit(1)
             // ^ type `!` coerces to anyhow::Result<i32> so the match arm type-checks
         }

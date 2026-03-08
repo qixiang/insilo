@@ -1529,6 +1529,41 @@ fn config_explain_shows_config_source() {
 }
 
 #[test]
+fn run_command_not_found_shows_helpful_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_path = tmp.path().join("insilo.toml");
+    std::fs::write(
+        &cfg_path,
+        "[sandbox]\nworkspace = \".\"\n[security]\nseccomp = false\n",
+    )
+    .unwrap();
+
+    let output = Command::new(insilo_bin())
+        .args([
+            "run",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--no-landlock",
+            "--quiet",
+            "--",
+            "insilo-definitely-not-a-real-command-xyz",
+        ])
+        .output()
+        .expect("failed to run insilo");
+
+    assert_ne!(output.status.code().unwrap_or(0), 0);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not found"),
+        "expected 'not found' in error, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("insilo-definitely-not-a-real-command-xyz"),
+        "error should mention the command name"
+    );
+}
+
+#[test]
 fn run_child_exit_code_passthrough() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_path = tmp.path().join("insilo.toml");
