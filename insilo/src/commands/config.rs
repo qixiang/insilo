@@ -776,7 +776,14 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
             &cfg.network.zone2_allow_domains,
         ),
     ] {
-        for entry in entries {
+        for (i, entry) in entries.iter().enumerate() {
+            if entry.trim().is_empty() {
+                issues.push(Issue {
+                    severity: Severity::Error,
+                    message: format!("{field}[{i}] is empty — it would never match any hostname"),
+                });
+                continue;
+            }
             if entry.contains("://") {
                 issues.push(Issue {
                     severity: Severity::Warning,
@@ -2063,6 +2070,42 @@ mod tests {
         let issues = collect_issues(&cfg);
         assert!(!issues.iter().any(|i| i.message.contains("URL scheme")));
         assert!(!issues.iter().any(|i| i.message.contains("contains a path")));
+    }
+
+    #[test]
+    fn empty_allow_host_is_error() {
+        let mut cfg = base_cfg();
+        cfg.network.allow_hosts = vec!["".into(), "api.anthropic.com".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Error
+                && i.message.contains("allow_hosts[0]")
+                && i.message.contains("empty")
+        }));
+    }
+
+    #[test]
+    fn empty_blocked_host_is_error() {
+        let mut cfg = base_cfg();
+        cfg.network.blocked_hosts = vec!["  ".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Error
+                && i.message.contains("blocked_hosts[0]")
+                && i.message.contains("empty")
+        }));
+    }
+
+    #[test]
+    fn empty_zone2_allow_domain_is_error() {
+        let mut cfg = base_cfg();
+        cfg.network.zone2_allow_domains = vec!["".into()];
+        let issues = collect_issues(&cfg);
+        assert!(issues.iter().any(|i| {
+            i.severity == Severity::Error
+                && i.message.contains("zone2_allow_domains[0]")
+                && i.message.contains("empty")
+        }));
     }
 
     #[test]
