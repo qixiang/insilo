@@ -1028,26 +1028,14 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
 
     // Redundant allow_hosts entries: if "anthropic.com" is listed, then
     // "api.anthropic.com" is redundant because subdomain matching already covers it.
-    for (i, host) in cfg.network.allow_hosts.iter().enumerate() {
-        for (j, other) in cfg.network.allow_hosts.iter().enumerate() {
-            if i != j {
-                let h = host.to_ascii_lowercase();
-                let o = other.to_ascii_lowercase();
-                // `host` is a subdomain of `other` (o is shorter, h ends with .o)
-                if h.len() > o.len()
-                    && h.ends_with(o.as_str())
-                    && h.as_bytes()[h.len() - o.len() - 1] == b'.'
-                {
-                    issues.push(Issue {
-                        severity: Severity::Warning,
-                        message: format!(
-                            "network.allow_hosts[{i}] {host:?} is already covered by {other:?} (subdomain match) — redundant"
-                        ),
-                    });
-                    break;
-                }
-            }
-        }
+    for (i, covering) in find_redundant_subdomains(&cfg.network.allow_hosts) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!(
+                "network.allow_hosts[{i}] {:?} is already covered by {covering:?} (subdomain match) — redundant",
+                cfg.network.allow_hosts[i]
+            ),
+        });
     }
 
     // Same check for blocked_hosts — IPs are classified by classify_ip() before
@@ -1097,25 +1085,14 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     }
 
     // Redundant blocked_hosts entries (subdomain already covered by parent).
-    for (i, host) in cfg.network.blocked_hosts.iter().enumerate() {
-        for (j, other) in cfg.network.blocked_hosts.iter().enumerate() {
-            if i != j {
-                let h = host.to_ascii_lowercase();
-                let o = other.to_ascii_lowercase();
-                if h.len() > o.len()
-                    && h.ends_with(o.as_str())
-                    && h.as_bytes()[h.len() - o.len() - 1] == b'.'
-                {
-                    issues.push(Issue {
-                        severity: Severity::Warning,
-                        message: format!(
-                            "network.blocked_hosts[{i}] {host:?} is already covered by {other:?} (subdomain match) — redundant"
-                        ),
-                    });
-                    break;
-                }
-            }
-        }
+    for (i, covering) in find_redundant_subdomains(&cfg.network.blocked_hosts) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!(
+                "network.blocked_hosts[{i}] {:?} is already covered by {covering:?} (subdomain match) — redundant",
+                cfg.network.blocked_hosts[i]
+            ),
+        });
     }
 
     let mut seen_z2_domains: Vec<&str> = Vec::new();
@@ -1131,25 +1108,14 @@ pub fn collect_issues(cfg: &Config) -> Vec<Issue> {
     }
 
     // Redundant zone2_allow_domains entries (subdomain already covered by parent).
-    for (i, domain) in cfg.network.zone2_allow_domains.iter().enumerate() {
-        for (j, other) in cfg.network.zone2_allow_domains.iter().enumerate() {
-            if i != j {
-                let d = domain.to_ascii_lowercase();
-                let o = other.to_ascii_lowercase();
-                if d.len() > o.len()
-                    && d.ends_with(o.as_str())
-                    && d.as_bytes()[d.len() - o.len() - 1] == b'.'
-                {
-                    issues.push(Issue {
-                        severity: Severity::Warning,
-                        message: format!(
-                            "network.zone2_allow_domains[{i}] {domain:?} is already covered by {other:?} (subdomain match) — redundant"
-                        ),
-                    });
-                    break;
-                }
-            }
-        }
+    for (i, covering) in find_redundant_subdomains(&cfg.network.zone2_allow_domains) {
+        issues.push(Issue {
+            severity: Severity::Warning,
+            message: format!(
+                "network.zone2_allow_domains[{i}] {:?} is already covered by {covering:?} (subdomain match) — redundant",
+                cfg.network.zone2_allow_domains[i]
+            ),
+        });
     }
 
     // Zone 2 settings have no effect when zone2 is disabled.
@@ -1580,6 +1546,31 @@ fn has_glob_chars(s: &str) -> bool {
 /// logic as the zone classifier (exact match or subdomain of a listed entry).
 fn matches_host_list(host: &str, list: &[String]) -> bool {
     insilo_proxy::zone::matches_any_host(host, list)
+}
+
+/// Find entries in `list` that are redundant because a shorter parent domain
+/// already covers them via subdomain matching (e.g. `api.example.com` is
+/// redundant when `example.com` is also listed).
+///
+/// Returns `(redundant_index, covering_entry)` pairs.
+fn find_redundant_subdomains(list: &[String]) -> Vec<(usize, String)> {
+    let mut redundant = Vec::new();
+    for (i, host) in list.iter().enumerate() {
+        for (j, other) in list.iter().enumerate() {
+            if i != j {
+                let h = host.to_ascii_lowercase();
+                let o = other.to_ascii_lowercase();
+                if h.len() > o.len()
+                    && h.ends_with(o.as_str())
+                    && h.as_bytes()[h.len() - o.len() - 1] == b'.'
+                {
+                    redundant.push((i, other.clone()));
+                    break;
+                }
+            }
+        }
+    }
+    redundant
 }
 
 fn find_gate_binary() -> Option<PathBuf> {
@@ -3345,5 +3336,50 @@ mod tests {
                 .any(|i| i.message.contains("default Landlock")),
             "path outside defaults should not trigger redundancy warning: {issues:?}"
         );
+    }
+
+    // ── find_redundant_subdomains ────────────────────────────────────────────
+
+    #[test]
+    fn find_redundant_subdomains_detects_covered_entry() {
+        let list = vec!["example.com".into(), "api.example.com".into()];
+        let result = find_redundant_subdomains(&list);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0, 1); // api.example.com is redundant
+        assert_eq!(result[0].1, "example.com");
+    }
+
+    #[test]
+    fn find_redundant_subdomains_no_overlap() {
+        let list = vec!["example.com".into(), "other.com".into()];
+        let result = find_redundant_subdomains(&list);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn find_redundant_subdomains_empty_list() {
+        let list: Vec<String> = vec![];
+        let result = find_redundant_subdomains(&list);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn find_redundant_subdomains_suffix_but_not_subdomain() {
+        // "notexample.com" ends with "example.com" but is NOT a subdomain
+        // (no dot before "example.com")
+        let list = vec!["example.com".into(), "notexample.com".into()];
+        let result = find_redundant_subdomains(&list);
+        assert!(
+            result.is_empty(),
+            "notexample.com should NOT be flagged as redundant: {result:?}"
+        );
+    }
+
+    #[test]
+    fn find_redundant_subdomains_case_insensitive() {
+        let list = vec!["Example.COM".into(), "api.example.com".into()];
+        let result = find_redundant_subdomains(&list);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].0, 1);
     }
 }
