@@ -268,6 +268,11 @@ pub fn is_internal_ip(ip: IpAddr) -> bool {
             false
         }
         IpAddr::V6(v6) => {
+            // IPv4-mapped IPv6 addresses (::ffff:x.y.z.w) — check the inner IPv4.
+            // Without this, ::ffff:127.0.0.1 would bypass all IPv4 internal checks.
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_internal_ip(IpAddr::V4(mapped));
+            }
             // Unspecified ::
             if v6.is_unspecified() {
                 return true;
@@ -366,6 +371,20 @@ mod tests {
         let c = classifier(&[]);
         assert_eq!(c.classify_host("169.254.169.254"), Zone::Zone3); // AWS metadata
         assert_eq!(c.classify_host("169.254.0.1"), Zone::Zone3);
+    }
+
+    #[test]
+    fn zone3_ipv4_mapped_ipv6() {
+        let c = classifier(&[]);
+        // IPv4-mapped IPv6 addresses must be blocked just like their IPv4 equivalents.
+        assert_eq!(c.classify_host("::ffff:127.0.0.1"), Zone::Zone3);
+        assert_eq!(c.classify_host("::ffff:10.0.0.1"), Zone::Zone3);
+        assert_eq!(c.classify_host("::ffff:169.254.169.254"), Zone::Zone3);
+        assert_eq!(c.classify_host("::ffff:192.168.1.1"), Zone::Zone3);
+        assert_eq!(c.classify_host("::ffff:100.64.0.1"), Zone::Zone3);
+        assert_eq!(c.classify_host("::ffff:0.0.0.0"), Zone::Zone3);
+        // Public IPv4-mapped should pass through to Zone 2.
+        assert_eq!(c.classify_host("::ffff:8.8.8.8"), Zone::Zone2);
     }
 
     #[test]
