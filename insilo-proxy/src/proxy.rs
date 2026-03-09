@@ -58,6 +58,8 @@ fn error_response(status: StatusCode, body: &'static str) -> Response<BoxBody> {
 /// Strip hop-by-hop headers and Zone 2 sensitive headers from an outbound request.
 fn strip_proxy_headers(headers: &mut hyper::header::HeaderMap, zone: Zone) {
     for name in &[
+        "connection",
+        "keep-alive",
         "proxy-connection",
         "proxy-authorization",
         "te",
@@ -528,15 +530,19 @@ async fn run_mitm(
                 .map_err(|e| ProxyError::Hyper(e.to_string()))?
                 .to_bytes();
             let method_str = parts.method.to_string();
-            parts.uri = if upstream_is_h2 {
+            if upstream_is_h2 {
                 // H2 client needs absolute-form URI so hyper derives :scheme/:authority.
-                format!("https://{domain}{req_path}")
+                parts.uri = format!("https://{domain}{req_path}")
                     .parse()
-                    .unwrap_or_else(|_| "/".parse().unwrap())
+                    .unwrap_or_else(|_| "/".parse().unwrap());
+                parts.version = hyper::Version::HTTP_2;
+                // Remove headers forbidden in HTTP/2 (RFC 9113 §8.2.2).
+                // :authority pseudo-header is derived from the URI above.
+                parts.headers.remove("host");
             } else {
                 // H1 client needs origin-form URI (path only; Host header carries authority).
-                req_path.parse().unwrap_or_else(|_| "/".parse().unwrap())
-            };
+                parts.uri = req_path.parse().unwrap_or_else(|_| "/".parse().unwrap());
+            }
 
             // Zone 1 audit: log every tunnelled request and scan for secret leakage.
             if zone == Zone::Zone1 {
