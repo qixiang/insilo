@@ -219,6 +219,11 @@ pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
         libc::SYS_sched_get_priority_min,
         libc::SYS_futex,
         449, // futex_waitv (not yet in libc crate)
+        libc::SYS_restart_syscall,
+        libc::SYS_statfs,
+        libc::SYS_fstatfs,
+        libc::SYS_getresuid,
+        libc::SYS_getresgid,
         libc::SYS_set_robust_list,
         libc::SYS_get_robust_list,
         libc::SYS_memfd_create,
