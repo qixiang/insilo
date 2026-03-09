@@ -11,16 +11,16 @@ const DEFAULT_RO: &[&str] = &[
     "/lib64",
     "/etc",
     "/proc",
-    "/tmp",
     "/run",
     "/sys/devices/system/cpu",             // CPU topology (Node.js, libuv)
     "/sys/fs/cgroup",                      // memory/CPU limits (Node.js)
     "/sys/kernel/mm/transparent_hugepage", // common benign reads
 ];
 
-/// Read-write base paths always granted (device nodes need write access).
+/// Read-write base paths always granted (device nodes and tmp need write access).
 const DEFAULT_RW: &[&str] = &[
     "/dev", // /dev/null, /dev/urandom, /dev/tty, /dev/ptmx, etc.
+    "/tmp", // world-writable by design; agents use it for temp files
 ];
 
 #[derive(Debug, Clone)]
@@ -198,10 +198,10 @@ mod tests {
 
     #[test]
     fn blocked_write_outside_workspace() {
-        // The child applies Landlock then tries to write to /tmp/<other_dir>.
-        // With full enforcement it must fail; with no enforcement (CI) it may succeed.
+        // The child applies Landlock then tries to write outside all allowed paths.
+        // /tmp is in DEFAULT_RW, so we use /var/tmp which is not in any default list.
         let workspace = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let outside = TempDir::new_in("/var/tmp").unwrap();
         let outside_file = outside.path().join("secret.txt");
 
         let cfg = LandlockConfig::new(workspace.path());
