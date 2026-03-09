@@ -11,10 +11,16 @@ const DEFAULT_RO: &[&str] = &[
     "/lib64",
     "/etc",
     "/proc",
-    "/dev",
     "/tmp",
     "/run",
+    "/sys/devices/system/cpu",             // CPU topology (Node.js, libuv)
+    "/sys/fs/cgroup",                      // memory/CPU limits (Node.js)
     "/sys/kernel/mm/transparent_hugepage", // common benign reads
+];
+
+/// Read-write base paths always granted (device nodes need write access).
+const DEFAULT_RW: &[&str] = &[
+    "/dev", // /dev/null, /dev/urandom, /dev/tty, /dev/ptmx, etc.
 ];
 
 #[derive(Debug, Clone)]
@@ -85,8 +91,9 @@ pub fn apply(cfg: &LandlockConfig) -> Result<(), SandboxError> {
         .canonicalize()
         .unwrap_or_else(|_| cfg.workspace.clone());
 
-    let rw_iter =
-        std::iter::once(workspace.as_path()).chain(cfg.rw_paths.iter().map(PathBuf::as_path));
+    let rw_iter = std::iter::once(workspace.as_path())
+        .chain(DEFAULT_RW.iter().map(Path::new))
+        .chain(cfg.rw_paths.iter().map(PathBuf::as_path));
     for path in rw_iter {
         if !path.exists() {
             debug!("landlock: skipping non-existent rw path {:?}", path);

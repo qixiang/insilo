@@ -22,6 +22,9 @@ const PRESET_CLAUDE: &str = r#"# insilo preset: claude
 workspace = "."
 # name = "claude-project"
 # timeout = "2h"
+# Claude Code needs read-write access to its config directory.
+# Uncomment and adjust the path below:
+# rw_paths = ["/home/<user>/.claude"]
 
 [network]
 zone2_enabled = true
