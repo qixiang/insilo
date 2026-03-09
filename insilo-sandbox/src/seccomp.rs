@@ -235,6 +235,9 @@ pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
         libc::SYS_listxattr,
         libc::SYS_llistxattr,
         libc::SYS_flistxattr,
+        // Resource limits and bulk fd close (used by Node.js)
+        libc::SYS_prlimit64,
+        libc::SYS_close_range,
     ];
 
     // Denied syscalls are simply absent from the allowlist; the default action
