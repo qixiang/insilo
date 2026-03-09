@@ -343,7 +343,11 @@ fn expand_env_vars(input: &str) -> String {
 fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     use crate::config::ConfigSource;
 
-    let (mut cfg, config_source) = Config::load_with_source(args.config.as_ref())?;
+    let (mut cfg, config_source, global_config_path) =
+        Config::load_with_source(args.config.as_ref())?;
+    if let Some(ref gp) = global_config_path {
+        info!("using global config: {}", gp.display());
+    }
     if let ConfigSource::Discovered(ref p) = config_source {
         info!("using config: {}", p.display());
     }
@@ -742,6 +746,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             session_name,
             &args.cmd,
             Some(&config_source),
+            global_config_path.as_ref(),
         );
     }
 
@@ -1044,6 +1049,7 @@ fn print_startup_banner(
     session_name: Option<&str>,
     cmd: &[String],
     config_source: Option<&crate::config::ConfigSource>,
+    global_config_path: Option<&PathBuf>,
 ) {
     use std::io::Write;
 
@@ -1087,6 +1093,9 @@ fn print_startup_banner(
                 );
             }
         }
+    }
+    if let Some(gp) = global_config_path {
+        let _ = writeln!(err, "  {dim}global {}{rst}", gp.display());
     }
 
     // Command being sandboxed.
@@ -2146,13 +2155,14 @@ mod tests {
             None,
             &["echo".into(), "hello".into()],
             None,
+            None,
         );
     }
 
     #[test]
     fn startup_banner_no_zone1_hosts() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()], None);
+        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()], None, None);
     }
 
     #[test]
@@ -2164,7 +2174,7 @@ mod tests {
             false,
             false,
         );
-        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()], None);
+        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()], None, None);
     }
 
     #[test]
@@ -2212,7 +2222,7 @@ mod tests {
                 allowed_tools: vec!["read_file".into(), "bash".into()],
             },
         };
-        print_startup_banner(&cfg, 9999, 4444, None, true, None, &["test".into()], None);
+        print_startup_banner(&cfg, 9999, 4444, None, true, None, &["test".into()], None, None);
     }
 
     #[test]
@@ -2228,6 +2238,7 @@ mod tests {
             true,
             cfg.sandbox.name.as_deref(),
             &["test".into()],
+            None,
             None,
         );
     }
@@ -2496,6 +2507,7 @@ mod tests {
             None,
             &["test".into()],
             None,
+            None,
         );
     }
 
@@ -2510,6 +2522,7 @@ mod tests {
             true,
             Some("my-project"),
             &["claude".into()],
+            None,
             None,
         );
     }
@@ -2526,6 +2539,7 @@ mod tests {
             true,
             None,
             &["bash".into(), "-c".into(), "echo hello world".into()],
+            None,
             None,
         );
     }

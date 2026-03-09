@@ -110,11 +110,32 @@ insilo: secrets 1 key (ANTHROPIC_API_KEY)
 
 ### Config file location
 
-insilo auto-discovers config files by walking up from the current directory (like
-`.git`). The first `insilo.toml` found is used. You can also:
+insilo supports two levels of configuration:
 
-- Specify a path: `insilo run --config /path/to/insilo.toml -- claude`
-- Use an env var: `INSILO_CONFIG=/path/to/insilo.toml insilo run -- claude`
+1. **Global config** (`~/.config/insilo/config.toml`): shared defaults for all projects
+2. **Project config** (`insilo.toml`): per-project settings, auto-discovered by walking up
+   from the current directory (like `.git`)
+
+When both exist, they are merged: project keys override global keys, nested sections
+are deep-merged. Fields only set in the global config are preserved.
+
+```bash
+# Create a global config
+mkdir -p ~/.config/insilo
+cat > ~/.config/insilo/config.toml << 'EOF'
+[sandbox]
+read_only_paths = ["/local/.cargo"]
+
+[security]
+seccomp_profile = "denylist"
+EOF
+```
+
+You can also:
+
+- Specify a project config path: `insilo run --config /path/to/insilo.toml -- claude`
+- Use env vars: `INSILO_CONFIG` (project), `INSILO_GLOBAL_CONFIG` (global)
+- Respect XDG: `$XDG_CONFIG_HOME/insilo/config.toml` if set
 - Use built-in defaults: if no config is found, safe defaults apply
 
 ### Config sections
@@ -442,7 +463,8 @@ Enable: `security.vm = true` or `--vm` (requires `cargo install --features vm`)
 
 | Variable | Purpose |
 |---|---|
-| `INSILO_CONFIG` | Config file path (fallback when no `--config` and no `insilo.toml` found) |
+| `INSILO_CONFIG` | Project config file path (fallback when no `--config` and no `insilo.toml` found) |
+| `INSILO_GLOBAL_CONFIG` | Global config file path (overrides `~/.config/insilo/config.toml`) |
 | `INSILO_LOG` | Tracing log level (e.g., `debug`, `info`, `insilo=trace`) |
 | `NO_COLOR` | Disable colored output ([no-color.org](https://no-color.org)) |
 

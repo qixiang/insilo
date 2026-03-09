@@ -16,7 +16,7 @@ pub fn config(sub: ConfigSubcommand) -> i32 {
 }
 
 fn diff(path: Option<&PathBuf>) -> i32 {
-    let (cfg, source) = match Config::load_with_source(path) {
+    let (cfg, source, _) = match Config::load_with_source(path) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("insilo: {e}");
@@ -73,7 +73,7 @@ fn diff(path: Option<&PathBuf>) -> i32 {
 }
 
 fn explain(path: Option<&PathBuf>) -> i32 {
-    let (cfg, source) = match Config::load_with_source(path) {
+    let (cfg, source, _) = match Config::load_with_source(path) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("insilo: {e}");
@@ -287,7 +287,7 @@ fn explain(path: Option<&PathBuf>) -> i32 {
 }
 
 fn check_host(path: Option<&PathBuf>, hosts: &[String]) -> i32 {
-    let (cfg, source) = match Config::load_with_source(path) {
+    let (cfg, source, _) = match Config::load_with_source(path) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("insilo: {e}");
@@ -348,7 +348,7 @@ fn check_host(path: Option<&PathBuf>, hosts: &[String]) -> i32 {
 
 fn show(path: Option<&PathBuf>) -> i32 {
     match Config::load_with_source(path) {
-        Ok((cfg, source)) => {
+        Ok((cfg, source, _)) => {
             match &source {
                 ConfigSource::Defaults => eprintln!("# source: built-in defaults"),
                 _ => eprintln!("# source: {source}"),
@@ -378,7 +378,7 @@ pub struct Issue {
 }
 
 fn validate(path: Option<&PathBuf>, json: bool) -> i32 {
-    let (cfg, source) = match Config::load_with_source(path) {
+    let (cfg, source, _) = match Config::load_with_source(path) {
         Ok(r) => r,
         Err(e) => {
             if json {

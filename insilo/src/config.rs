@@ -325,6 +325,53 @@ pub fn find_config() -> Option<PathBuf> {
     }
 }
 
+/// Return the global config path: `~/.config/insilo/config.toml`.
+///
+/// Checks `INSILO_GLOBAL_CONFIG` env var first, then the XDG-standard path.
+/// Returns `None` if the file does not exist.
+pub fn find_global_config() -> Option<PathBuf> {
+    if let Ok(env_path) = std::env::var("INSILO_GLOBAL_CONFIG") {
+        let p = PathBuf::from(&env_path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    let config_dir = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
+            PathBuf::from(home).join(".config")
+        });
+    let path = config_dir.join("insilo").join("config.toml");
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+/// Deep-merge two TOML tables.  `overlay` keys override `base` keys.
+/// Both tables must be `toml::Value::Table`.
+fn merge_toml_tables(base: &mut toml::Value, overlay: toml::Value) {
+    if let (toml::Value::Table(base_tbl), toml::Value::Table(overlay_tbl)) =
+        (base, overlay)
+    {
+        for (key, overlay_val) in overlay_tbl {
+            match base_tbl.get_mut(&key) {
+                Some(base_val) if base_val.is_table() && overlay_val.is_table() => {
+                    // Recurse into nested tables (e.g. [sandbox], [network]).
+                    merge_toml_tables(base_val, overlay_val);
+                }
+                _ => {
+                    // Scalar, array, or new key — overlay wins.
+                    base_tbl.insert(key, overlay_val);
+                }
+            }
+        }
+    }
+}
+
 /// Resolve a workspace path for log/clean/proxy/gate commands.
 ///
 /// When the user passes `--workspace .` (the default), this function
@@ -349,32 +396,67 @@ pub fn resolve_workspace(ws: &std::path::Path) -> PathBuf {
 impl Config {
     /// Load config from a file, falling back to built-in defaults.
     pub fn load(path: Option<&PathBuf>) -> anyhow::Result<Self> {
-        Self::load_with_source(path).map(|(cfg, _)| cfg)
+        Self::load_with_source(path).map(|(cfg, _, _)| cfg)
     }
 
     /// Load config and report where it came from.
-    pub fn load_with_source(path: Option<&PathBuf>) -> anyhow::Result<(Self, ConfigSource)> {
-        match path {
+    ///
+    /// Returns `(config, project_source, global_path)`.
+    /// When a global config (`~/.config/insilo/config.toml`) exists, it is
+    /// loaded first and the project config is merged on top: project keys
+    /// override global keys, nested tables are deep-merged.
+    pub fn load_with_source(
+        path: Option<&PathBuf>,
+    ) -> anyhow::Result<(Self, ConfigSource, Option<PathBuf>)> {
+        // Load global config as a raw TOML table (if it exists).
+        let (mut base, global_path) = match find_global_config() {
+            Some(gp) => {
+                let content = std::fs::read_to_string(&gp)
+                    .map_err(|e| anyhow::anyhow!("cannot read global config {:?}: {e}", gp))?;
+                let val: toml::Value = content
+                    .parse()
+                    .map_err(|e| anyhow::anyhow!("invalid global config {:?}: {e}", gp))?;
+                (val, Some(gp))
+            }
+            None => (toml::Value::Table(toml::map::Map::new()), None),
+        };
+
+        // Load project config as a raw TOML table.
+        let (project_source, project_val) = match path {
             Some(p) => {
                 let content = std::fs::read_to_string(p)
                     .map_err(|e| anyhow::anyhow!("cannot read config {:?}: {e}", p))?;
-                let cfg: Config =
-                    toml::from_str(&content).map_err(|e| anyhow::anyhow!("invalid config: {e}"))?;
-                Ok((cfg, ConfigSource::Explicit(p.clone())))
+                let val: toml::Value = content
+                    .parse()
+                    .map_err(|e| anyhow::anyhow!("invalid config {:?}: {e}", p))?;
+                (ConfigSource::Explicit(p.clone()), Some(val))
             }
             None => {
-                // Walk up directories to find insilo.toml.
                 if let Some(found) = find_config() {
                     let content = std::fs::read_to_string(&found)
                         .map_err(|e| anyhow::anyhow!("cannot read config {:?}: {e}", found))?;
-                    let cfg: Config = toml::from_str(&content)
-                        .map_err(|e| anyhow::anyhow!("invalid config: {e}"))?;
-                    Ok((cfg, ConfigSource::Discovered(found)))
+                    let val: toml::Value = content
+                        .parse()
+                        .map_err(|e| anyhow::anyhow!("invalid config {:?}: {e}", found))?;
+                    (ConfigSource::Discovered(found), Some(val))
+                } else if global_path.is_some() {
+                    // No project config but global exists — use global only.
+                    (ConfigSource::Defaults, None)
                 } else {
-                    Ok((Self::default_config(), ConfigSource::Defaults))
+                    return Ok((Self::default_config(), ConfigSource::Defaults, None));
                 }
             }
+        };
+
+        // Merge: project on top of global.
+        if let Some(pv) = project_val {
+            merge_toml_tables(&mut base, pv);
         }
+
+        let cfg: Config = base
+            .try_into()
+            .map_err(|e| anyhow::anyhow!("invalid merged config: {e}"))?;
+        Ok((cfg, project_source, global_path))
     }
 
     /// Parse the built-in default config (always succeeds).
@@ -689,7 +771,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cfg_path = tmp.path().join("insilo.toml");
         std::fs::write(&cfg_path, "[sandbox]\nworkspace = \".\"\n").unwrap();
-        let (_, source) = Config::load_with_source(Some(&cfg_path)).unwrap();
+        let (_, source, _) = Config::load_with_source(Some(&cfg_path)).unwrap();
         assert_eq!(source, ConfigSource::Explicit(cfg_path));
     }
 
@@ -783,5 +865,100 @@ mod tests {
             std::env::set_var("INSILO_CONFIG", v);
         }
         assert_eq!(result, PathBuf::from("."));
+    }
+
+    #[test]
+    fn merge_toml_tables_project_overrides_scalar() {
+        let mut base: toml::Value =
+            "[sandbox]\nworkspace = \".\"\n[security]\nseccomp = false\n"
+                .parse()
+                .unwrap();
+        let overlay: toml::Value = "[security]\nseccomp = true\n".parse().unwrap();
+        merge_toml_tables(&mut base, overlay);
+        let cfg: Config = base.try_into().unwrap();
+        assert!(cfg.security.seccomp);
+    }
+
+    #[test]
+    fn merge_toml_tables_project_overrides_list() {
+        let mut base: toml::Value =
+            "[sandbox]\nworkspace = \".\"\nread_only_paths = [\"/opt/docs\"]\n"
+                .parse()
+                .unwrap();
+        let overlay: toml::Value =
+            "[sandbox]\nread_only_paths = [\"/local/.cargo\"]\n".parse().unwrap();
+        merge_toml_tables(&mut base, overlay);
+        let cfg: Config = base.try_into().unwrap();
+        // Project list replaces global list (not appended).
+        assert_eq!(cfg.sandbox.read_only_paths, vec![PathBuf::from("/local/.cargo")]);
+    }
+
+    #[test]
+    fn merge_toml_tables_global_only_fields_preserved() {
+        let mut base: toml::Value =
+            "[sandbox]\nworkspace = \".\"\nread_only_paths = [\"/opt/docs\"]\n[security]\nseccomp_profile = \"allowlist\"\n"
+                .parse()
+                .unwrap();
+        let overlay: toml::Value =
+            "[sandbox]\nworkspace = \"/tmp/project\"\n".parse().unwrap();
+        merge_toml_tables(&mut base, overlay);
+        let cfg: Config = base.try_into().unwrap();
+        // Project overrides workspace.
+        assert_eq!(cfg.sandbox.workspace, PathBuf::from("/tmp/project"));
+        // Global-only fields preserved.
+        assert_eq!(cfg.sandbox.read_only_paths, vec![PathBuf::from("/opt/docs")]);
+        assert_eq!(cfg.security.seccomp_profile.as_deref(), Some("allowlist"));
+    }
+
+    #[test]
+    fn global_config_merged_with_project() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+
+        // Create a global config.
+        let global_dir = tempfile::tempdir().unwrap();
+        let global_cfg = global_dir.path().join("config.toml");
+        std::fs::write(
+            &global_cfg,
+            "[sandbox]\nworkspace = \".\"\nread_only_paths = [\"/opt/global\"]\n",
+        )
+        .unwrap();
+
+        // Create a project config.
+        let project_dir = tempfile::tempdir().unwrap();
+        let project_cfg = project_dir.path().join("insilo.toml");
+        std::fs::write(
+            &project_cfg,
+            "[sandbox]\nworkspace = \"/tmp/project\"\n",
+        )
+        .unwrap();
+
+        // Point env vars at our test files.
+        let orig_global = std::env::var("INSILO_GLOBAL_CONFIG").ok();
+        let orig_config = std::env::var("INSILO_CONFIG").ok();
+        std::env::set_var("INSILO_GLOBAL_CONFIG", &global_cfg);
+        std::env::remove_var("INSILO_CONFIG");
+
+        let (cfg, source, global_path) =
+            Config::load_with_source(Some(&project_cfg)).unwrap();
+
+        // Restore env.
+        match orig_global {
+            Some(v) => std::env::set_var("INSILO_GLOBAL_CONFIG", v),
+            None => std::env::remove_var("INSILO_GLOBAL_CONFIG"),
+        }
+        match orig_config {
+            Some(v) => std::env::set_var("INSILO_CONFIG", v),
+            None => std::env::remove_var("INSILO_CONFIG"),
+        }
+
+        // Project workspace wins.
+        assert_eq!(cfg.sandbox.workspace, PathBuf::from("/tmp/project"));
+        // Global read_only_paths preserved (not in project config).
+        assert_eq!(
+            cfg.sandbox.read_only_paths,
+            vec![PathBuf::from("/opt/global")]
+        );
+        assert_eq!(source, ConfigSource::Explicit(project_cfg));
+        assert_eq!(global_path, Some(global_cfg));
     }
 }
