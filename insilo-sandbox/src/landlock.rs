@@ -46,6 +46,37 @@ impl LandlockConfig {
     }
 }
 
+/// Ensure a path exists so Landlock can open an FD for it.
+///
+/// For files in `rw_paths` that don't exist yet (e.g. `~/.claude.json`
+/// before Claude creates it), we create an empty file so Landlock can
+/// add a rule for the exact path — without granting access to the
+/// entire parent directory.
+///
+/// Only creates regular files, not directories.  If the parent directory
+/// doesn't exist either, we skip (the user misconfigured the path).
+fn ensure_exists_for_landlock(path: &Path) {
+    if path.exists() {
+        return;
+    }
+    // Only create if the parent directory exists — don't create arbitrary
+    // directory trees.
+    if let Some(parent) = path.parent() {
+        if parent.exists() {
+            if let Err(e) = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path)
+            {
+                debug!("landlock: could not pre-create {:?}: {e}", path);
+            } else {
+                debug!("landlock: pre-created {:?} for Landlock rule", path);
+            }
+        }
+    }
+}
+
 /// Apply Landlock confinement in the current process.
 ///
 /// On kernels < 5.13 (no Landlock support) this degrades gracefully:
@@ -90,6 +121,12 @@ pub fn apply(cfg: &LandlockConfig) -> Result<(), SandboxError> {
         .workspace
         .canonicalize()
         .unwrap_or_else(|_| cfg.workspace.clone());
+
+    // Pre-create user-specified rw files that don't exist yet, so Landlock
+    // can open an FD for the exact path (avoids granting the parent dir).
+    for path in &cfg.rw_paths {
+        ensure_exists_for_landlock(path);
+    }
 
     let rw_iter = std::iter::once(workspace.as_path())
         .chain(DEFAULT_RW.iter().map(Path::new))
