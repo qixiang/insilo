@@ -6,7 +6,7 @@ use crate::error::SandboxError;
 pub enum SeccompProfile {
     /// No seccomp filter applied.
     None,
-    /// Explicit allowlist of safe syscalls; everything else → EPERM.
+    /// Denylist of dangerous syscalls; everything else is allowed.
     #[default]
     Strict,
 }
@@ -37,225 +37,120 @@ pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
         return Ok(());
     }
 
-    // Syscall numbers for x86-64.  We build an explicit allowlist;
-    // everything else receives EPERM (not SIGKILL, so the process can
-    // handle the error gracefully rather than crashing hard).
+    // Denylist approach: block only known-dangerous syscalls.  Everything
+    // else is allowed by default, so new/uncommon syscalls used by
+    // different runtimes (Node.js, Python, Go, etc.) work without needing
+    // to be individually allowlisted.
     //
-    // List derived from: strace of a typical shell + curl + common tools,
-    // with dangerous syscalls explicitly excluded.
+    // Categories of blocked syscalls and rationale:
     #[rustfmt::skip]
-    let allowed: &[i64] = &[
-        // Process / thread lifecycle
-        libc::SYS_read,
-        libc::SYS_write,
-        libc::SYS_readv,
-        libc::SYS_writev,
-        libc::SYS_pread64,
-        libc::SYS_pwrite64,
-        libc::SYS_open,
-        libc::SYS_openat,
-        libc::SYS_close,
-        libc::SYS_stat,
-        libc::SYS_fstat,
-        libc::SYS_lstat,
-        libc::SYS_newfstatat,
-        libc::SYS_statx,
-        libc::SYS_poll,
-        libc::SYS_ppoll,
-        libc::SYS_lseek,
-        libc::SYS_mmap,
-        libc::SYS_mprotect,
-        libc::SYS_munmap,
-        libc::SYS_brk,
-        libc::SYS_mremap,
-        libc::SYS_madvise,
-        libc::SYS_rt_sigaction,
-        libc::SYS_rt_sigprocmask,
-        libc::SYS_rt_sigreturn,
-        libc::SYS_rt_sigsuspend,
-        libc::SYS_ioctl,
-        libc::SYS_pselect6,
-        libc::SYS_select,
-        libc::SYS_dup,
-        libc::SYS_dup2,
-        libc::SYS_dup3,
-        libc::SYS_pause,
-        libc::SYS_nanosleep,
-        libc::SYS_clock_nanosleep,
-        libc::SYS_getitimer,
-        libc::SYS_setitimer,
-        libc::SYS_alarm,
-        libc::SYS_getpid,
-        libc::SYS_getppid,
-        libc::SYS_getuid,
-        libc::SYS_geteuid,
-        libc::SYS_getgid,
-        libc::SYS_getegid,
-        libc::SYS_getgroups,
-        libc::SYS_getpgrp,
-        libc::SYS_getpgid,
-        libc::SYS_getsid,
-        libc::SYS_gettid,
-        libc::SYS_gettimeofday,
-        libc::SYS_clock_gettime,
-        libc::SYS_clock_getres,
-        libc::SYS_times,
-        libc::SYS_uname,
-        libc::SYS_sysinfo,
-        libc::SYS_getrusage,
-        libc::SYS_getcwd,
-        libc::SYS_chdir,
-        libc::SYS_fchdir,
-        libc::SYS_rename,
-        libc::SYS_renameat,
-        libc::SYS_renameat2,
-        libc::SYS_mkdir,
-        libc::SYS_mkdirat,
-        libc::SYS_rmdir,
-        libc::SYS_link,
-        libc::SYS_linkat,
-        libc::SYS_unlink,
-        libc::SYS_unlinkat,
-        libc::SYS_symlink,
-        libc::SYS_symlinkat,
-        libc::SYS_readlink,
-        libc::SYS_readlinkat,
-        libc::SYS_chmod,
-        libc::SYS_fchmod,
-        libc::SYS_fchmodat,
-        libc::SYS_chown,
-        libc::SYS_fchown,
-        libc::SYS_lchown,
-        libc::SYS_fchownat,
-        libc::SYS_umask,
-        libc::SYS_access,
-        libc::SYS_faccessat,
-        libc::SYS_truncate,
-        libc::SYS_ftruncate,
-        libc::SYS_getdents,
-        libc::SYS_getdents64,
-        libc::SYS_pipe,
-        libc::SYS_pipe2,
-        libc::SYS_eventfd,
-        libc::SYS_eventfd2,
-        libc::SYS_epoll_create,
-        libc::SYS_epoll_create1,
-        libc::SYS_epoll_ctl,
-        libc::SYS_epoll_wait,
-        libc::SYS_epoll_pwait,
-        libc::SYS_epoll_pwait2,
-        libc::SYS_signalfd,
-        libc::SYS_signalfd4,
-        libc::SYS_timerfd_create,
-        libc::SYS_timerfd_settime,
-        libc::SYS_timerfd_gettime,
-        libc::SYS_inotify_init,
-        libc::SYS_inotify_init1,
-        libc::SYS_inotify_add_watch,
-        libc::SYS_inotify_rm_watch,
-        libc::SYS_socket,
-        libc::SYS_connect,
-        libc::SYS_accept,
-        libc::SYS_accept4,
-        libc::SYS_bind,
-        libc::SYS_listen,
-        libc::SYS_getsockname,
-        libc::SYS_getpeername,
-        libc::SYS_socketpair,
-        libc::SYS_setsockopt,
-        libc::SYS_getsockopt,
-        libc::SYS_sendto,
-        libc::SYS_recvfrom,
-        libc::SYS_sendmsg,
-        libc::SYS_recvmsg,
-        libc::SYS_sendmmsg,
-        libc::SYS_recvmmsg,
-        libc::SYS_shutdown,
-        libc::SYS_fcntl,
-        libc::SYS_flock,
-        libc::SYS_fsync,
-        libc::SYS_fdatasync,
-        libc::SYS_sync,
-        libc::SYS_syncfs,
-        libc::SYS_sync_file_range,
-        libc::SYS_sendfile,
-        libc::SYS_copy_file_range,
-        libc::SYS_splice,
-        libc::SYS_tee,
-        libc::SYS_vmsplice,
-        libc::SYS_mlock,
-        libc::SYS_mlock2,
-        libc::SYS_munlock,
-        libc::SYS_mlockall,
-        libc::SYS_munlockall,
-        libc::SYS_fork,
-        libc::SYS_vfork,
-        libc::SYS_clone,
-        libc::SYS_clone3,
-        libc::SYS_execve,
-        libc::SYS_execveat,
-        libc::SYS_exit,
-        libc::SYS_exit_group,
-        libc::SYS_wait4,
-        libc::SYS_waitid,
-        libc::SYS_kill,
-        libc::SYS_tgkill,
-        libc::SYS_tkill,
-        libc::SYS_sigaltstack,
-        libc::SYS_prctl,
-        libc::SYS_arch_prctl,
-        libc::SYS_setpgid,
-        libc::SYS_setsid,
-        libc::SYS_getpriority,
-        libc::SYS_setpriority,
-        libc::SYS_sched_yield,
-        libc::SYS_sched_getparam,
-        libc::SYS_sched_setparam,
-        libc::SYS_sched_getscheduler,
-        libc::SYS_sched_setscheduler,
-        libc::SYS_sched_getaffinity,
-        libc::SYS_sched_setaffinity,
-        libc::SYS_sched_get_priority_max,
-        libc::SYS_sched_get_priority_min,
-        libc::SYS_futex,
-        449, // futex_waitv (not yet in libc crate)
-        libc::SYS_restart_syscall,
-        libc::SYS_statfs,
-        libc::SYS_fstatfs,
-        libc::SYS_getresuid,
-        libc::SYS_getresgid,
-        libc::SYS_set_robust_list,
-        libc::SYS_get_robust_list,
-        libc::SYS_memfd_create,
-        libc::SYS_getrandom,
-        libc::SYS_seccomp,  // needed to apply further filters
-        libc::SYS_landlock_create_ruleset,
-        libc::SYS_landlock_add_rule,
-        libc::SYS_landlock_restrict_self,
-        libc::SYS_rseq,
-        libc::SYS_set_tid_address,
-        // File extended attributes (benign)
-        libc::SYS_getxattr,
-        libc::SYS_lgetxattr,
-        libc::SYS_fgetxattr,
-        libc::SYS_listxattr,
-        libc::SYS_llistxattr,
-        libc::SYS_flistxattr,
-        // Resource limits and bulk fd close (used by Node.js)
-        libc::SYS_prlimit64,
-        libc::SYS_close_range,
+    let denied: &[i64] = &[
+        // ── Process debugging / inspection ──────────────────────────────
+        // Allows reading/writing another process's memory or attaching a
+        // debugger — could be used to extract secrets from the proxy or
+        // other processes.
+        libc::SYS_ptrace,
+        libc::SYS_process_vm_readv,
+        libc::SYS_process_vm_writev,
+
+        // ── Kernel module loading ───────────────────────────────────────
+        // Loading kernel modules is a direct path to full system compromise.
+        libc::SYS_init_module,
+        libc::SYS_finit_module,
+        libc::SYS_delete_module,
+
+        // ── Filesystem mount / namespace manipulation ───────────────────
+        // Could be used to remount filesystems read-write, overlay the
+        // workspace, or escape Landlock confinement.
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
+
+        // ── Namespace / isolation escape ────────────────────────────────
+        // Creating or joining namespaces could bypass network or filesystem
+        // isolation set up by the sandbox.
+        libc::SYS_unshare,
+        libc::SYS_setns,
+
+        // ── System control ──────────────────────────────────────────────
+        // Rebooting, loading a new kernel, or suspending the system.
+        libc::SYS_reboot,
+        libc::SYS_kexec_load,
+        libc::SYS_kexec_file_load,
+
+        // ── Host identity ───────────────────────────────────────────────
+        // Changing the hostname/domainname could confuse network services
+        // or be used in social engineering.
+        libc::SYS_sethostname,
+        libc::SYS_setdomainname,
+
+        // ── User / group identity manipulation ──────────────────────────
+        // Changing UID/GID could be used to escalate privileges or
+        // impersonate other users.
+        libc::SYS_setuid,
+        libc::SYS_setgid,
+        libc::SYS_setreuid,
+        libc::SYS_setregid,
+        libc::SYS_setresuid,
+        libc::SYS_setresgid,
+        libc::SYS_setgroups,
+        libc::SYS_setfsuid,
+        libc::SYS_setfsgid,
+
+        // ── Clock manipulation ──────────────────────────────────────────
+        // Changing the system clock could break TLS certificate validation,
+        // log integrity, or token expiry checks.
+        libc::SYS_clock_settime,
+        libc::SYS_settimeofday,
+        libc::SYS_adjtimex,
+        libc::SYS_clock_adjtime,
+
+        // ── Swap management ─────────────────────────────────────────────
+        // Could be used for DoS by filling swap or exposing memory contents.
+        libc::SYS_swapon,
+        libc::SYS_swapoff,
+
+        // ── Raw I/O ─────────────────────────────────────────────────────
+        // Direct port I/O bypasses all OS-level access control.
+        libc::SYS_iopl,
+        libc::SYS_ioperm,
+
+        // ── BPF / performance monitoring ────────────────────────────────
+        // bpf() can load arbitrary programs into the kernel; perf_event_open
+        // can leak information from other processes.
+        libc::SYS_bpf,
+        libc::SYS_perf_event_open,
+
+        // ── Keyring ─────────────────────────────────────────────────────
+        // Access to kernel keyring could expose keys from other processes.
+        libc::SYS_add_key,
+        libc::SYS_request_key,
+        libc::SYS_keyctl,
+
+        // ── Misc dangerous ──────────────────────────────────────────────
+        libc::SYS_acct,          // process accounting — writes to arbitrary file
+        libc::SYS_quotactl,      // filesystem quota manipulation
+        libc::SYS_nfsservctl,    // NFS server control (deprecated but present)
+        libc::SYS_personality,   // change execution domain — can disable ASLR
+        libc::SYS_lookup_dcookie, // kernel tracing info leak
+        libc::SYS_fanotify_init, // filesystem-wide monitoring
+        libc::SYS_open_by_handle_at, // bypass path-based access control
+        libc::SYS_uselib,       // load shared library (obsolete, potential exploit)
     ];
 
-    // Denied syscalls are simply absent from the allowlist; the default action
-    // (EPERM) handles them automatically.  No explicit deny map needed.
-    let allow_rules: BTreeMap<i64, Vec<SeccompRule>> =
-        allowed.iter().map(|&nr| (nr, vec![])).collect();
+    // Build the filter: denied syscalls → EPERM, everything else → Allow.
+    //
+    // SeccompFilter::new(rules, mismatch_action, match_action, arch):
+    //   - match_action applies to syscalls IN the rules map (→ EPERM)
+    //   - mismatch_action applies to everything else (→ Allow)
+    let deny_rules: BTreeMap<i64, Vec<SeccompRule>> =
+        denied.iter().map(|&nr| (nr, vec![])).collect();
 
-    // Build the filter: allowlist + default EPERM for everything else.
     let filter = SeccompFilter::new(
-        allow_rules,
-        SeccompAction::Errno(libc::EPERM as u32),
-        SeccompAction::Allow,
+        deny_rules,
+        SeccompAction::Allow,                     // mismatch: allow everything else
+        SeccompAction::Errno(libc::EPERM as u32), // match: block denied syscalls
         std::env::consts::ARCH.try_into().map_err(|_| {
             SandboxError::Seccomp("unsupported architecture for seccomp".to_string())
         })?,
@@ -269,8 +164,8 @@ pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
     seccompiler::apply_filter(&prog).map_err(|e| SandboxError::Seccomp(e.to_string()))?;
 
     debug!(
-        "seccomp: strict filter applied ({} syscalls allowed)",
-        allowed.len()
+        "seccomp: denylist filter applied ({} syscalls blocked)",
+        denied.len()
     );
     Ok(())
 }
@@ -336,6 +231,37 @@ mod tests {
                         // SIGSYS is acceptable too (seccomp default kill)
                         assert_eq!(sig, nix::sys::signal::Signal::SIGSYS);
                     }
+                    _ => panic!("unexpected: {:?}", ws),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mount_blocked_after_filter() {
+        let status = unsafe { nix::unistd::fork().expect("fork") };
+        match status {
+            nix::unistd::ForkResult::Child => {
+                let cfg = SeccompConfig::default();
+                if apply(&cfg).is_err() {
+                    std::process::exit(0);
+                }
+                let result = unsafe {
+                    libc::syscall(
+                        libc::SYS_mount,
+                        std::ptr::null::<libc::c_char>(),
+                        std::ptr::null::<libc::c_char>(),
+                        std::ptr::null::<libc::c_char>(),
+                        0,
+                        std::ptr::null::<libc::c_char>(),
+                    )
+                };
+                std::process::exit(if result == -1 { 0 } else { 1 });
+            }
+            nix::unistd::ForkResult::Parent { child } => {
+                let ws = nix::sys::wait::waitpid(child, None).unwrap();
+                match ws {
+                    nix::sys::wait::WaitStatus::Exited(_, code) => assert_eq!(code, 0),
                     _ => panic!("unexpected: {:?}", ws),
                 }
             }
