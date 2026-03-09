@@ -522,6 +522,92 @@ See [`examples/`](../examples/) for more ready-to-use configs.
 
 ## Troubleshooting
 
+### General debugging strategy
+
+When the sandboxed command fails, isolate which layer is causing the problem by
+disabling them one at a time:
+
+```bash
+# 1. Disable seccomp — if this fixes it, a syscall is missing from the allowlist
+insilo run --no-seccomp -- your-command
+
+# 2. Disable Landlock — if this fixes it, a filesystem path is not allowed
+insilo run --no-landlock -- your-command
+
+# 3. Disable both — if this fixes it but neither alone does, it's a combination
+insilo run --no-seccomp --no-landlock -- your-command
+```
+
+### Debugging seccomp (exit code 134 / SIGABRT)
+
+Exit code 134 (SIGABRT) or 159 (SIGSYS) often means seccomp is blocking a
+syscall the program needs. The seccomp filter returns EPERM for blocked calls,
+which some runtimes (e.g. Node.js) respond to by aborting.
+
+**Step 1: Confirm seccomp is the cause**
+
+```bash
+insilo run --no-seccomp -- your-command
+```
+
+If this works, seccomp is the problem.
+
+**Step 2: Find which syscalls are blocked**
+
+Use `strace` to trace the sandboxed process and look for EPERM errors:
+
+```bash
+strace -f -o /tmp/strace.log insilo run -- your-command
+
+# Find all blocked syscalls
+grep "EPERM" /tmp/strace.log | sed 's/.*<\.\.\. //' | sed 's/ .*//' | sort -u
+```
+
+This shows the exact syscall names that need to be added to the allowlist in
+`insilo-sandbox/src/seccomp.rs`.
+
+**Step 3: Report or fix**
+
+File an issue with the list of missing syscalls, or add them to the `allowed`
+array in `seccomp.rs` and rebuild.
+
+### Debugging Landlock (Permission denied / EACCES)
+
+If the sandboxed command fails with "Permission denied" when accessing files,
+Landlock is blocking access to a path outside the allowed set.
+
+**Step 1: Confirm Landlock is the cause**
+
+```bash
+insilo run --no-landlock -- your-command
+```
+
+**Step 2: Find which paths are blocked**
+
+```bash
+strace -f -e trace=open,openat,access,stat,execve -o /tmp/strace.log \
+  insilo run -- your-command
+
+# Find blocked paths
+grep "EACCES\|EPERM" /tmp/strace.log
+```
+
+**Step 3: Add the paths**
+
+Use `--read-only` for read access or `--write` for read-write access:
+
+```bash
+insilo run --read-only /path/that/was/blocked -- your-command
+```
+
+Or add them permanently in `insilo.toml`:
+
+```toml
+[sandbox]
+read_only_paths = ["/path/that/was/blocked"]
+rw_paths = ["/another/path"]
+```
+
 ### "command not found" when running `insilo run -- claude`
 
 The sandboxed process cannot find the command. Check:
@@ -564,6 +650,34 @@ If public web requests fail, check:
 2. If `zone2_allow_domains` is set, is the domain listed?
 3. Is it a POST/PUT/DELETE? Zone 2 only allows GET and HEAD.
 4. Has the rate limit been hit? Check `insilo proxy stats`.
+
+### Understanding exit codes
+
+| Exit code | Signal | Common cause |
+|---|---|---|
+| 134 | SIGABRT | Seccomp blocking a syscall (Node.js aborts on EPERM) |
+| 137 | SIGKILL | OOM killer, timeout, or `kill -9` |
+| 139 | SIGSEGV | Segfault — unlikely to be sandbox-related |
+| 143 | SIGTERM | Timeout expired or manual termination |
+| 159 | SIGSYS | Seccomp with SIGSYS action (not default in insilo) |
+
+Exit codes 128+N mean the process was killed by signal N. Use the table above
+to identify the signal and its likely cause.
+
+### Debugging proxy/network issues
+
+If the command starts but can't reach APIs:
+
+```bash
+# Check which zone a host lands in
+insilo config check-host api.example.com
+
+# Review the proxy log after a session
+insilo proxy log --blocked
+
+# Enable verbose logging
+INSILO_LOG=debug insilo run -- your-command
+```
 
 ### Config validation warnings
 
