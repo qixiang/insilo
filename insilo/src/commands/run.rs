@@ -745,6 +745,31 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         );
     }
 
+    // ── Resolve program binary for Landlock ──────────────────────────────────
+    // When the program lives outside the default Landlock read-only paths
+    // (e.g. ~/.local/bin/claude), the child can't exec() it.  Resolve the
+    // binary's absolute path (and symlink target) and add their parent
+    // directories to the read-only allowlist.
+    if landlock_enabled {
+        let bin_path = if Path::new(program).is_absolute() {
+            Some(PathBuf::from(program))
+        } else {
+            super::doctor::find_on_path(program)
+        };
+        if let Some(bp) = bin_path {
+            if let Some(parent) = bp.parent() {
+                extra_ro_paths.push(parent.to_path_buf());
+            }
+            if let Ok(canonical) = bp.canonicalize() {
+                if canonical != bp {
+                    if let Some(parent) = canonical.parent() {
+                        extra_ro_paths.push(parent.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+
     // ── Build child Command ─────────────────────────────────────────────────
 
     let mut cmd = std::process::Command::new(program);
