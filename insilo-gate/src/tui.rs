@@ -159,6 +159,22 @@ pub fn run_tui(
     running: Arc<AtomicBool>,
     timeout: Option<Duration>,
 ) -> Result<()> {
+    let mut app = App::new(queue.clone(), timeout);
+
+    // Wait for the first pending request before entering the TUI.
+    // This avoids flashing the idle screen when no gate calls arrive
+    // (e.g. `claude -p "..."` finishes quickly).
+    loop {
+        if !running.load(Ordering::Relaxed) {
+            app.deny_all();
+            return Ok(());
+        }
+        if queue.lock().unwrap().len() > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
     let tty = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -170,7 +186,6 @@ pub fn run_tui(
 
     let backend = CrosstermBackend::new(out);
     let mut terminal = Terminal::new(backend)?;
-    let mut app = App::new(queue, timeout);
 
     let result = event_loop(&mut terminal, &mut app, &running);
 
