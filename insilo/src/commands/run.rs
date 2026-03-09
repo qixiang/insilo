@@ -813,7 +813,28 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     }
 
     let workspace = cfg.sandbox.workspace.clone();
-    let seccomp_enabled = cfg.security.seccomp;
+
+    // Build SeccompConfig from the config file.
+    let seccomp_cfg = {
+        let profile = if !cfg.security.seccomp {
+            SeccompProfile::None
+        } else {
+            match cfg.security.seccomp_profile.as_deref() {
+                Some("allowlist") => SeccompProfile::Allowlist,
+                Some("none") => SeccompProfile::None,
+                Some("denylist") | None => SeccompProfile::Denylist,
+                Some(other) => {
+                    warn!("unknown seccomp_profile {other:?}, falling back to denylist");
+                    SeccompProfile::Denylist
+                }
+            }
+        };
+        SeccompConfig {
+            profile,
+            extra_allow: cfg.security.seccomp_allow.clone(),
+            extra_deny: cfg.security.seccomp_deny.clone(),
+        }
+    };
 
     // Record proxy log byte offset now (before workspace is moved into run fn).
     let proxy_log_path = workspace.join("insilo-proxy.jsonl");
@@ -839,7 +860,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             cmd,
             &cfg,
             namespace_enabled,
-            seccomp_enabled,
+            seccomp_cfg.clone(),
             landlock_enabled,
             workspace,
             proxy_port,
@@ -859,7 +880,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
     } else if namespace_enabled {
         run_with_namespace(
             cmd,
-            seccomp_enabled,
+            seccomp_cfg.clone(),
             landlock_enabled,
             workspace,
             NetnsSetup::new(proxy_port, dns_port),
@@ -879,7 +900,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         run_default(
             cmd,
             workspace,
-            seccomp_enabled,
+            seccomp_cfg.clone(),
             landlock_enabled,
             proxy_std,
             dns_std,
@@ -1307,7 +1328,7 @@ fn print_startup_banner(
 fn run_default(
     mut cmd: std::process::Command,
     workspace: std::path::PathBuf,
-    seccomp_enabled: bool,
+    seccomp_cfg: SeccompConfig,
     landlock_enabled: bool,
     proxy_std: std::net::TcpListener,
     dns_std: std::net::UdpSocket,
@@ -1332,11 +1353,8 @@ fn run_default(
             if landlock_enabled {
                 landlock_apply(&ll_cfg).map_err(|e| std::io::Error::other(e.to_string()))?;
             }
-            if seccomp_enabled {
-                let sc_cfg = SeccompConfig {
-                    profile: SeccompProfile::Strict,
-                };
-                seccomp_apply(&sc_cfg).map_err(|e| std::io::Error::other(e.to_string()))?;
+            if !matches!(seccomp_cfg.profile, SeccompProfile::None) {
+                seccomp_apply(&seccomp_cfg).map_err(|e| std::io::Error::other(e.to_string()))?;
             }
             Ok(())
         });
@@ -1534,7 +1552,7 @@ async fn run_parent_async(
 #[allow(clippy::too_many_arguments)]
 fn run_with_namespace(
     mut cmd: std::process::Command,
-    seccomp_enabled: bool,
+    seccomp_cfg: SeccompConfig,
     landlock_enabled: bool,
     workspace: std::path::PathBuf,
     ns: NetnsSetup,
@@ -1620,11 +1638,8 @@ fn run_with_namespace(
             }
 
             // Seccomp syscall filter (applied last — most restrictive).
-            if seccomp_enabled {
-                let sc_cfg = SeccompConfig {
-                    profile: SeccompProfile::Strict,
-                };
-                if let Err(e) = seccomp_apply(&sc_cfg) {
+            if !matches!(seccomp_cfg.profile, SeccompProfile::None) {
+                if let Err(e) = seccomp_apply(&seccomp_cfg) {
                     eprintln!("insilo: seccomp: {e}");
                     std::process::exit(1);
                 }
@@ -1732,7 +1747,7 @@ fn run_with_vm(
     cmd: std::process::Command,
     cfg: &crate::config::Config,
     namespace_enabled: bool,
-    seccomp_enabled: bool,
+    seccomp_cfg: SeccompConfig,
     landlock_enabled: bool,
     workspace: std::path::PathBuf,
     proxy_port: u16,
@@ -1840,7 +1855,7 @@ fn run_with_vm(
             // The VMM needs ioctl(KVM_*) and other syscalls to manage the
             // microVM.  The VM itself provides stronger isolation than seccomp
             // — a separate kernel with its own syscall boundary.
-            if seccomp_enabled {
+            if !matches!(seccomp_cfg.profile, SeccompProfile::None) {
                 info!("seccomp skipped for VMM process (VM provides kernel-level isolation)");
             }
 

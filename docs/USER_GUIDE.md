@@ -203,7 +203,10 @@ pattern = "rm -rf *"                 # block dangerous commands
 
 ```toml
 [security]
-seccomp = true                       # syscall allowlist (default: true)
+seccomp = true                       # enable seccomp filtering (default: true)
+seccomp_profile = "denylist"         # "denylist" (default) or "allowlist"
+seccomp_allow = ["ptrace"]           # extra syscalls to allow
+seccomp_deny = ["socket"]            # extra syscalls to deny
 network_namespace = false            # force all traffic through proxy
 vm = false                           # run inside libkrun microVM
 vm_vcpus = 2                         # vCPU count (1-16, only with vm=true)
@@ -215,6 +218,20 @@ drop_capabilities = [
     "CAP_MKNOD",
 ]
 ```
+
+**Seccomp profiles:**
+
+- **denylist** (default): Blocks ~40 known-dangerous syscalls (ptrace, mount, reboot,
+  kernel module loading, etc.). Everything else is allowed. More compatible — new or
+  uncommon syscalls work by default.
+- **allowlist**: Allows only ~150 explicitly listed safe syscalls. Everything else returns
+  EPERM. More restrictive — unknown syscalls are blocked.
+
+Use `seccomp_allow` and `seccomp_deny` to customise without rebuilding:
+- In **denylist** mode: `seccomp_allow` removes syscalls from the deny list;
+  `seccomp_deny` adds syscalls to the deny list.
+- In **allowlist** mode: `seccomp_allow` adds syscalls to the allow list;
+  `seccomp_deny` removes syscalls from the allow list.
 
 ### Validating your config
 

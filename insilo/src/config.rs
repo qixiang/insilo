@@ -146,6 +146,18 @@ impl Default for NetworkSection {
 pub struct SecuritySection {
     #[serde(default = "default_true")]
     pub seccomp: bool,
+    /// Seccomp profile: "denylist" (default), "allowlist", or "none".
+    /// - denylist: block only known-dangerous syscalls, allow everything else.
+    /// - allowlist: allow only explicitly listed syscalls, block everything else.
+    /// - none: disable seccomp filtering entirely.
+    #[serde(default)]
+    pub seccomp_profile: Option<String>,
+    /// Extra syscall names to allow (removes from denylist, adds to allowlist).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seccomp_allow: Vec<String>,
+    /// Extra syscall names to deny (adds to denylist, removes from allowlist).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seccomp_deny: Vec<String>,
     /// Enable network namespace isolation.
     ///
     /// When `true`, the child is placed in a `CLONE_NEWUSER | CLONE_NEWNET`
@@ -189,6 +201,9 @@ impl Default for SecuritySection {
     fn default() -> Self {
         Self {
             seccomp: true,
+            seccomp_profile: None,
+            seccomp_allow: Vec::new(),
+            seccomp_deny: Vec::new(),
             network_namespace: false,
             drop_capabilities: vec![
                 "CAP_NET_RAW".to_string(),
@@ -630,6 +645,34 @@ mod tests {
         assert!(!cfg.security.seccomp);
         assert!(!cfg.security.network_namespace);
         assert_eq!(cfg.security.drop_capabilities.len(), 4);
+    }
+
+    #[test]
+    fn seccomp_profile_round_trips() {
+        let toml_str = concat!(
+            "[sandbox]\nworkspace = \".\"\n",
+            "[security]\nseccomp = true\n",
+            "seccomp_profile = \"allowlist\"\n",
+            "seccomp_allow = [\"ptrace\", \"personality\"]\n",
+            "seccomp_deny = [\"socket\"]\n",
+        );
+        let cfg: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(cfg.security.seccomp_profile.as_deref(), Some("allowlist"));
+        assert_eq!(cfg.security.seccomp_allow, vec!["ptrace", "personality"]);
+        assert_eq!(cfg.security.seccomp_deny, vec!["socket"]);
+        let s = cfg.to_toml();
+        let cfg2: Config = toml::from_str(&s).unwrap();
+        assert_eq!(cfg2.security.seccomp_profile, cfg.security.seccomp_profile);
+        assert_eq!(cfg2.security.seccomp_allow, cfg.security.seccomp_allow);
+        assert_eq!(cfg2.security.seccomp_deny, cfg.security.seccomp_deny);
+    }
+
+    #[test]
+    fn seccomp_profile_defaults_to_none() {
+        let cfg = Config::default_config();
+        assert!(cfg.security.seccomp_profile.is_none());
+        assert!(cfg.security.seccomp_allow.is_empty());
+        assert!(cfg.security.seccomp_deny.is_empty());
     }
 
     #[test]

@@ -70,6 +70,14 @@ enabled = false
 
 [security]
 seccomp = true
+# Seccomp profile: "denylist" (default) or "allowlist".
+# - denylist: block only known-dangerous syscalls, allow everything else (more compatible).
+# - allowlist: allow only explicitly listed syscalls, block everything else (more restrictive).
+# seccomp_profile = "denylist"
+# Extra syscall names to allow (removes from denylist in denylist mode, adds to allowlist).
+# seccomp_allow = ["ptrace", "personality"]
+# Extra syscall names to deny (adds to denylist in denylist mode, removes from allowlist).
+# seccomp_deny = ["socket", "connect"]
 # Enable network namespace isolation.
 # Requires CAP_NET_ADMIN on the host (or: sudo setcap cap_net_admin+ep insilo).
 # Set to true to force ALL child traffic through the proxy via nftables DNAT.
