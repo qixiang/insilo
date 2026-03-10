@@ -471,7 +471,7 @@ impl Config {
     }
 
     /// Expand leading `~` in all path fields (`workspace`, `read_only_paths`,
-    /// `rw_paths`) to the user's home directory.
+    /// `rw_paths`) and `[sandbox.env]` values to the user's home directory.
     fn expand_tildes(&mut self) {
         self.sandbox.workspace = expand_tilde(&self.sandbox.workspace);
         for p in &mut self.sandbox.read_only_paths {
@@ -479,6 +479,9 @@ impl Config {
         }
         for p in &mut self.sandbox.rw_paths {
             *p = expand_tilde(p);
+        }
+        for val in self.sandbox.env.values_mut() {
+            *val = expand_tilde_str(val);
         }
     }
 
@@ -510,6 +513,20 @@ fn expand_tilde(p: &std::path::Path) -> PathBuf {
         }
     }
     p.to_path_buf()
+}
+
+/// Expand leading `~` or `~/` in a string value (for env vars).
+fn expand_tilde_str(s: &str) -> String {
+    if s == "~" {
+        if let Ok(home) = std::env::var("HOME") {
+            return home;
+        }
+    } else if let Some(rest) = s.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return format!("{home}/{rest}");
+        }
+    }
+    s.to_string()
 }
 
 #[cfg(test)]
