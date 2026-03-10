@@ -8,6 +8,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_workspace() -> PathBuf {
+    PathBuf::from(".")
+}
+
 fn default_drop_capabilities() -> Vec<String> {
     vec![
         "CAP_NET_RAW".to_string(),
@@ -36,6 +40,7 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct SandboxSection {
     /// Directory the agent gets read-write access to.
+    #[serde(default = "default_workspace")]
     pub workspace: PathBuf,
     /// Optional session name shown in banner and logs.
     /// CLI `--name` overrides this value.
@@ -245,6 +250,7 @@ pub struct GateSection {
     /// When true, `insilo run` writes a `.mcp.json` in the workspace so Claude Code
     /// automatically loads `insilo-gate` as an MCP server.  The gate prompts the
     /// operator to approve or deny every tool call the agent makes.
+    #[serde(default)]
     pub enabled: bool,
     /// Automatically deny requests that have been waiting longer than this many
     /// seconds.  `None` (the default) waits indefinitely.
