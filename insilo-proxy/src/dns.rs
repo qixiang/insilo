@@ -7,8 +7,9 @@
 ///
 /// In Step 9, nftables will redirect all UDP/53 from the network namespace to
 /// this server so the agent cannot use an arbitrary resolver.
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::Arc};
 
+use arc_swap::ArcSwap;
 use hickory_proto::{
     op::{MessageType, OpCode, ResponseCode},
     serialize::binary::{BinDecodable, BinEncodable},
@@ -26,12 +27,12 @@ const MAX_UDP_PACKET: usize = 512;
 
 /// DNS filter server.
 pub struct DnsFilter {
-    classifier: ZoneClassifier,
+    classifier: Arc<ArcSwap<ZoneClassifier>>,
     upstream: SocketAddr,
 }
 
 impl DnsFilter {
-    pub fn new(classifier: ZoneClassifier) -> Self {
+    pub fn new(classifier: Arc<ArcSwap<ZoneClassifier>>) -> Self {
         Self {
             classifier,
             upstream: UPSTREAM_DNS.parse().unwrap(),
@@ -47,7 +48,8 @@ impl DnsFilter {
     fn should_allow(&self, name: &str) -> bool {
         // Strip trailing dot from FQDN.
         let name = name.trim_end_matches('.');
-        let zone = self.classifier.classify_host(name);
+        let classifier = self.classifier.load();
+        let zone = classifier.classify_host(name);
         match zone {
             Zone::Zone1 | Zone::Zone2 => true,
             Zone::Zone3 => false,
@@ -205,7 +207,7 @@ mod tests {
     }
 
     fn filter(hosts: &[&str], zone2: bool) -> DnsFilter {
-        DnsFilter::new(classifier(hosts, zone2))
+        DnsFilter::new(Arc::new(ArcSwap::from_pointee(classifier(hosts, zone2))))
     }
 
     #[test]

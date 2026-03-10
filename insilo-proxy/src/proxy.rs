@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::{body::Incoming, service::service_fn, Method, Request, Response, StatusCode};
@@ -27,6 +28,33 @@ use crate::{
     secret::SecretVault,
     zone::{Zone, ZoneClassifier},
 };
+
+/// Handle for hot-reloading the proxy's zone classifier and secret vault
+/// at runtime without restarting the proxy or the sandboxed process.
+#[derive(Clone)]
+pub struct ReloadHandle {
+    classifier: Arc<ArcSwap<ZoneClassifier>>,
+    vault: Arc<ArcSwap<SecretVault>>,
+}
+
+impl ReloadHandle {
+    /// Atomically replace the zone classifier used by all future requests.
+    pub fn swap_classifier(&self, new: ZoneClassifier) {
+        self.classifier.store(Arc::new(new));
+    }
+
+    /// Atomically replace the secret vault used by all future requests.
+    pub fn swap_vault(&self, new: SecretVault) {
+        self.vault.store(Arc::new(new));
+    }
+
+    /// Return a shared reference to the swappable classifier, suitable for
+    /// passing to `DnsFilter::new()` so the DNS filter shares the same
+    /// live-reloadable classifier as the proxy.
+    pub fn classifier_handle(&self) -> Arc<ArcSwap<ZoneClassifier>> {
+        self.classifier.clone()
+    }
+}
 
 /// Maximum response body size allowed for Zone 2 (public web) traffic.
 const ZONE2_MAX_BYTES: usize = 10 * 1024 * 1024; // 10 MB
@@ -169,8 +197,8 @@ impl Zone2Limiter {
 /// Shared proxy state (cheaply cloned per connection).
 #[derive(Clone)]
 struct ProxyState {
-    classifier: Arc<ZoneClassifier>,
-    vault: Arc<SecretVault>,
+    classifier: Arc<ArcSwap<ZoneClassifier>>,
+    vault: Arc<ArcSwap<SecretVault>>,
     ca: Arc<CaConfig>,
     client_cfg: Arc<ClientConfig>,
     access_log: Option<AccessLog>,
@@ -184,7 +212,8 @@ async fn serve_request(
 ) -> Result<Response<BoxBody>, ProxyError> {
     let started = Instant::now();
     let host = extract_host(&req).unwrap_or_default();
-    let zone = state.classifier.classify_host(&host);
+    let classifier = state.classifier.load_full();
+    let zone = classifier.classify_host(&host);
     let method = req.method().to_string();
     let path = req
         .uri()
@@ -213,7 +242,7 @@ async fn serve_request(
             .path_and_query()
             .map(|pq| pq.path())
             .unwrap_or("/");
-        if !state.classifier.is_zone1_path_allowed(&host, check_path) {
+        if !classifier.is_zone1_path_allowed(&host, check_path) {
             warn!(
                 host,
                 path = check_path,
@@ -268,12 +297,13 @@ async fn serve_request(
         }
 
         // Apply secret injection (Zone 1) / auth-header stripping (Zone 2/3).
-        state.vault.inject_into_request(&mut req, zone);
+        let vault = state.vault.load_full();
+        vault.inject_into_request(&mut req, zone);
 
         handle_plain_http(
             req,
             zone,
-            state.vault.clone(),
+            vault,
             state.access_log.clone(),
             state.zone2_limiter.clone(),
             started,
@@ -427,8 +457,8 @@ async fn run_mitm(
     // per-request so the closure stays `Fn` (required for concurrent H2 requests).
     let svc = service_fn(move |mut req: Request<Incoming>| {
         let domain = domain.clone();
-        let vault = state.vault.clone();
-        let classifier = state.classifier.clone();
+        let vault = state.vault.load_full();
+        let classifier = state.classifier.load_full();
         let access_log = state.access_log.clone();
         let zone2_limiter = state.zone2_limiter.clone();
         let mut sender = sender.clone();
@@ -764,8 +794,8 @@ pub async fn run_proxy(
     let addr = listener.local_addr()?;
     info!("proxy listening on {addr}");
     let state = ProxyState {
-        classifier: Arc::new(classifier),
-        vault: Arc::new(SecretVault::default()),
+        classifier: Arc::new(ArcSwap::from_pointee(classifier)),
+        vault: Arc::new(ArcSwap::from_pointee(SecretVault::default())),
         ca: Arc::new(CaConfig::generate()?),
         client_cfg: client_config()?,
         access_log: None,
@@ -777,6 +807,9 @@ pub async fn run_proxy(
 
 /// Start serving on an already-bound `TcpListener`.
 /// Used by `commands::run` to avoid a second bind after fork.
+///
+/// Returns a [`ReloadHandle`] that can be used to hot-swap the classifier
+/// and vault at runtime (e.g. on SIGHUP).
 pub fn serve_on_listener(
     listener: TcpListener,
     classifier: ZoneClassifier,
@@ -784,14 +817,20 @@ pub fn serve_on_listener(
     ca: Arc<CaConfig>,
     access_log: Option<AccessLog>,
     zone2_limiter: Option<Arc<Zone2Limiter>>,
-) {
+) -> ReloadHandle {
     let client_cfg = client_config().expect("TLS client config failed");
     let addr = listener
         .local_addr()
         .unwrap_or_else(|_| "0.0.0.0:0".parse().unwrap());
     info!("proxy serving on {addr}");
+    let classifier = Arc::new(ArcSwap::from_pointee(classifier));
+    let vault = Arc::new(ArcSwap::from(vault));
+    let handle = ReloadHandle {
+        classifier: classifier.clone(),
+        vault: vault.clone(),
+    };
     let state = ProxyState {
-        classifier: Arc::new(classifier),
+        classifier,
         vault,
         ca,
         client_cfg,
@@ -799,6 +838,7 @@ pub fn serve_on_listener(
         zone2_limiter,
     };
     accept_loop(listener, state);
+    handle
 }
 
 #[cfg(test)]

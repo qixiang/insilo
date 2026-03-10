@@ -9,7 +9,7 @@ use insilo_proxy::{
     access_log::AccessLog,
     ca::CaConfig,
     dns::{serve_on_socket, DnsFilter},
-    proxy::serve_on_listener,
+    proxy::{serve_on_listener, ReloadHandle},
     secret::SecretVault,
     zone::{Zone1PathRule as ProxyZone1PathRule, ZoneClassifier},
     Zone2Limiter,
@@ -881,6 +881,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             zone2_limiter,
             timeout_duration,
             args.pid_file.as_deref(),
+            args.config.clone(),
         )
     } else if namespace_enabled {
         run_with_namespace(
@@ -900,6 +901,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             zone2_limiter,
             timeout_duration,
             args.pid_file.as_deref(),
+            args.config.clone(),
         )
     } else {
         run_default(
@@ -918,6 +920,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             zone2_limiter,
             timeout_duration,
             args.pid_file.as_deref(),
+            args.config.clone(),
         )
     };
 
@@ -1350,6 +1353,7 @@ fn run_default(
     zone2_limiter: Option<Arc<Zone2Limiter>>,
     timeout: Option<std::time::Duration>,
     pid_file: Option<&std::path::Path>,
+    config_path: Option<PathBuf>,
 ) -> anyhow::Result<i32> {
     let mut ll_cfg = LandlockConfig::new(&workspace);
     ll_cfg.read_only_paths.extend(extra_ro_paths);
@@ -1411,6 +1415,7 @@ fn run_default(
         move || Ok(exit_status_to_code(child.wait()?)),
         timeout,
         "sandbox",
+        config_path,
     ))?;
 
     drop(ca_file);
@@ -1501,19 +1506,44 @@ async fn run_parent_async(
     wait_fn: impl FnOnce() -> anyhow::Result<i32> + Send + 'static,
     timeout: Option<std::time::Duration>,
     timeout_label: &str,
+    config_path: Option<PathBuf>,
 ) -> anyhow::Result<i32> {
     let proxy_listener = tokio::net::TcpListener::from_std(proxy_std)?;
     let dns_socket = tokio::net::UdpSocket::from_std(dns_std)?;
 
-    serve_on_listener(
+    let reload_handle = serve_on_listener(
         proxy_listener,
-        classifier.clone(),
+        classifier,
         vault,
         ca,
         access_log,
         zone2_limiter,
     );
-    serve_on_socket(dns_socket, DnsFilter::new(classifier));
+    serve_on_socket(
+        dns_socket,
+        DnsFilter::new(reload_handle.classifier_handle()),
+    );
+
+    // ── SIGHUP: hot-reload config ────────────────────────────────────────────
+    {
+        let handle = reload_handle.clone();
+        let cfg_path = config_path.clone();
+        tokio::spawn(async move {
+            let mut sig = match tokio::signal::unix::signal(
+                tokio::signal::unix::SignalKind::hangup(),
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    warn!("cannot register SIGHUP handler: {e}");
+                    return;
+                }
+            };
+            loop {
+                sig.recv().await;
+                reload_config(&handle, cfg_path.as_deref());
+            }
+        });
+    }
 
     let sigterm_child = child_pid;
     tokio::spawn(async move {
@@ -1546,6 +1576,44 @@ async fn run_parent_async(
     }
 }
 
+/// Re-read the config and hot-swap the proxy's classifier and vault.
+fn reload_config(handle: &ReloadHandle, config_path: Option<&std::path::Path>) {
+    let path_buf = config_path.map(PathBuf::from);
+    let cfg = match crate::config::Config::load(path_buf.as_ref()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("insilo: SIGHUP reload failed: {e}");
+            return;
+        }
+    };
+
+    let zone1_path_rules: Vec<ProxyZone1PathRule> = cfg
+        .network
+        .zone1_path_rules
+        .iter()
+        .map(|r| ProxyZone1PathRule {
+            host: r.host.clone(),
+            paths: r.paths.clone(),
+        })
+        .collect();
+
+    let new_classifier =
+        ZoneClassifier::new(cfg.network.allow_hosts.clone(), cfg.network.zone2_enabled)
+            .with_zone2_allow_domains(cfg.network.zone2_allow_domains.clone())
+            .with_zone1_path_rules(zone1_path_rules)
+            .with_blocked_hosts(cfg.network.blocked_hosts.clone());
+
+    handle.swap_classifier(new_classifier);
+
+    let new_vault = SecretVault::from_config(&cfg.secrets);
+    handle.swap_vault(new_vault);
+
+    eprintln!("insilo: config reloaded (SIGHUP) — {} Zone 1 hosts, {} secrets",
+        cfg.network.allow_hosts.len(),
+        cfg.secrets.len(),
+    );
+}
+
 // ── Network namespace: nix::fork() directly to avoid deadlock ──────────────────────────
 //
 // Command::spawn() uses an internal error pipe: the parent blocks inside
@@ -1576,6 +1644,7 @@ fn run_with_namespace(
     zone2_limiter: Option<Arc<Zone2Limiter>>,
     timeout: Option<std::time::Duration>,
     pid_file: Option<&std::path::Path>,
+    config_path: Option<PathBuf>,
 ) -> anyhow::Result<i32> {
     use nix::unistd::{fork, ForkResult};
 
@@ -1730,6 +1799,7 @@ fn run_with_namespace(
                 move || Ok(wait_status_to_code(nix::sys::wait::waitpid(child_pid_nix, None)?)),
                 timeout,
                 "sandbox",
+                config_path,
             ))?;
 
             // Clean up the host-side veth interface.
@@ -1772,6 +1842,7 @@ fn run_with_vm(
     zone2_limiter: Option<Arc<Zone2Limiter>>,
     timeout: Option<std::time::Duration>,
     pid_file: Option<&std::path::Path>,
+    config_path: Option<PathBuf>,
 ) -> anyhow::Result<i32> {
     use nix::unistd::{fork, ForkResult};
 
@@ -1937,6 +2008,7 @@ fn run_with_vm(
                 move || Ok(wait_status_to_code(nix::sys::wait::waitpid(child_pid_nix, None)?)),
                 timeout,
                 "VM",
+                config_path,
             ))?;
 
             // Clean up namespace resources if used.
