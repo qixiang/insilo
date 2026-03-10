@@ -254,6 +254,66 @@ Use `seccomp_allow` and `seccomp_deny` to customise without rebuilding:
 - In **allowlist** mode: `seccomp_allow` adds syscalls to the allow list;
   `seccomp_deny` removes syscalls from the allow list.
 
+### Hot config reload (SIGHUP)
+
+You can update the proxy's network zones, path rules, blocked hosts, and
+secrets **without restarting** the sandboxed agent. Edit your config file, then
+send `SIGHUP` to the insilo process:
+
+```bash
+# Edit the config while the agent is running
+vim insilo.toml                          # or ~/.config/insilo/config.toml
+
+# Reload — the agent keeps running
+kill -HUP $(cat /path/to/pidfile)
+# or find the PID manually
+kill -HUP $(pgrep -f 'insilo run')
+```
+
+insilo prints a confirmation to stderr:
+
+```
+insilo: config reloaded (SIGHUP) — 5 Zone 1 hosts, 2 secrets
+```
+
+If the config file has errors, the reload is skipped and the previous config
+stays active:
+
+```
+insilo: SIGHUP reload failed: TOML parse error at line 12 ...
+```
+
+**What reloads:**
+
+| Setting | Hot-reloadable? |
+|---|---|
+| `allow_hosts`, `blocked_hosts` | Yes |
+| `zone2_enabled`, `zone2_allow_domains` | Yes |
+| `zone1_path_rules` | Yes |
+| `zone2_max_requests`, `zone2_max_bytes` | Yes |
+| `[secrets]` | Yes |
+| `read_only_paths`, `rw_paths` | No (Landlock is one-shot) |
+| `seccomp_profile`, `seccomp_allow/deny` | No (seccomp is one-shot) |
+| `[gate]` rules | No (restart required) |
+| `workspace`, `timeout` | No (set at startup) |
+
+**Using a PID file** makes reload easier — insilo writes its PID automatically:
+
+```bash
+insilo run --pid-file /tmp/insilo.pid -- claude
+
+# In another terminal
+kill -HUP $(cat /tmp/insilo.pid)
+```
+
+**Typical workflow:** You're running an agent and an API call fails because a
+host isn't in `allow_hosts`. Instead of killing the agent and restarting:
+
+1. Check the proxy log: `insilo proxy log --blocked`
+2. Add the missing host to `insilo.toml`
+3. `kill -HUP $(pgrep -f 'insilo run')`
+4. Retry the operation in the agent — it works immediately
+
 ### Validating your config
 
 ```bash
