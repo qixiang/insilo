@@ -163,7 +163,7 @@ MY_CUSTOM_VAR = "value"              # CLI --env overrides these
 zone2_enabled = true                 # allow GET-only public web access
 allow_hosts = [                      # Zone 1: full access + secret injection
     "api.anthropic.com",
-    "api.openai.com",
+    "*.googleapis.com",              # wildcard: matches all subdomains
 ]
 blocked_hosts = ["evil.example.com"] # explicitly blocked
 zone2_allow_domains = [              # restrict Zone 2 to these domains only
@@ -173,6 +173,15 @@ zone2_allow_domains = [              # restrict Zone 2 to these domains only
 zone2_max_requests = 200             # per-session request limit for Zone 2
 zone2_max_bytes = 52428800           # 50 MB per-session byte limit for Zone 2
 ```
+
+**Wildcard and subdomain matching:** Host lists (`allow_hosts`, `blocked_hosts`,
+`zone2_allow_domains`) support three matching modes:
+
+| Entry | Matches |
+|---|---|
+| `api.anthropic.com` | Exact match only |
+| `anthropic.com` | `anthropic.com` and any subdomain (`api.anthropic.com`, `cdn.anthropic.com`) |
+| `*.googleapis.com` | `googleapis.com` and any host ending in `.googleapis.com`, including hyphenated prefixes like `us-east5-aiplatform.googleapis.com` |
 
 #### `[[network.zone1_path_rules]]` -- restrict Zone 1 to specific paths
 
