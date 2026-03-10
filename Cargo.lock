@@ -3,77 +3,6 @@
 version = 4
 
 [[package]]
-name = "insilo"
-version = "0.1.0"
-dependencies = [
- "insilo-proxy",
- "insilo-sandbox",
- "anyhow",
- "clap",
- "clap_complete",
- "clap_mangen",
- "glob",
- "nix",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "toml",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "insilo-gate"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "crossterm",
- "glob",
- "ratatui",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "insilo-proxy"
-version = "0.1.0"
-dependencies = [
- "arc-swap",
- "bytes",
- "dashmap",
- "hickory-proto",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rcgen",
- "rustls",
- "rustls-native-certs",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "tracing",
- "webpki-roots 0.26.11",
-]
-
-[[package]]
-name = "insilo-sandbox"
-version = "0.1.0"
-dependencies = [
- "krun-sys",
- "landlock",
- "libc",
- "nix",
- "seccompiler",
- "tempfile",
- "thiserror",
- "tracing",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -989,6 +918,77 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "79cf5c93f93228cf8efb3ba362535fb11199ac548a09ce117c9b1adc3030d706"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "insilo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "clap_complete",
+ "clap_mangen",
+ "glob",
+ "insilo-proxy",
+ "insilo-sandbox",
+ "nix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "insilo-gate"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "glob",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "insilo-proxy"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "bytes",
+ "dashmap",
+ "hickory-proto",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "insilo-sandbox"
+version = "0.1.0"
+dependencies = [
+ "krun-sys",
+ "landlock",
+ "libc",
+ "nix",
+ "seccompiler",
+ "tempfile",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]

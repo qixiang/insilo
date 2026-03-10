@@ -60,6 +60,15 @@ fn print_human(checks: &[Check]) {
         ("", "", "", "", "")
     };
 
+    // Compute column widths for alignment (cap value width to avoid long paths stretching the table).
+    let name_width = checks.iter().map(|c| c.name.len()).max().unwrap_or(0);
+    let value_width = checks
+        .iter()
+        .map(|c| c.value.len())
+        .max()
+        .unwrap_or(0)
+        .min(32);
+
     let _ = writeln!(out, "insilo doctor {dim}({}){rst}\n", env!("INSILO_VERSION"));
     for c in checks {
         let (icon, color_code) = match c.status {
@@ -69,11 +78,14 @@ fn print_human(checks: &[Check]) {
         };
         let _ = write!(
             out,
-            "  {color_code}{icon}{rst}  {:<18}  {}",
-            c.name, c.value
+            "  {color_code}{icon}{rst}  {:<nw$}  {:<vw$}",
+            c.name,
+            c.value,
+            nw = name_width,
+            vw = value_width,
         );
         if !c.detail.is_empty() {
-            let _ = write!(out, "  {dim}{}{rst}", c.detail);
+            let _ = write!(out, "  {dim}— {}{rst}", c.detail);
         }
         let _ = writeln!(out);
     }
