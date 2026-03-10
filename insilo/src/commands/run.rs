@@ -99,6 +99,8 @@ struct McpJsonGuard {
     sock_ref: Option<PathBuf>,
     /// Terminal child process (killed on drop if still running).
     _term_child: Option<std::process::Child>,
+    /// Connect hint to print after the startup banner.
+    connect_hint: Option<String>,
 }
 
 impl McpJsonGuard {
@@ -137,6 +139,7 @@ impl McpJsonGuard {
                 sock_dir: None,
                 sock_ref: None,
                 _term_child: None,
+                connect_hint: None,
             });
         }
 
@@ -191,14 +194,6 @@ impl McpJsonGuard {
                         }
                     }
                 }
-            }
-
-            if term_child.is_none() {
-                // Either --no-gate-tui, no terminal found, or spawn failed.
-                eprintln!(
-                    "gate: TUI socket ready — connect with:\n  insilo gate connect -w {}",
-                    workspace_canon.display()
-                );
             }
 
             tui_socket_path = Some(sock_path);
@@ -267,6 +262,16 @@ impl McpJsonGuard {
         let json_str = serde_json::to_string_pretty(&mcp)?;
         std::fs::write(&path, format!("{json_str}\n"))?;
         info!(path = %path.display(), log = %log_path.display(), "gate: wrote .mcp.json");
+        let connect_hint = if tui_socket_path.is_some() {
+            Some(format!(
+                "  gate: to {}open the TUI: insilo gate connect -w {}",
+                if term_child.is_some() { "re" } else { "" },
+                workspace_canon.display()
+            ))
+        } else {
+            None
+        };
+
         Ok(Self {
             created: Some(path),
             log_path,
@@ -274,6 +279,7 @@ impl McpJsonGuard {
             sock_dir,
             sock_ref,
             _term_child: term_child,
+            connect_hint,
         })
     }
 
@@ -888,6 +894,11 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             Some(&config_source),
             global_config_path.as_ref(),
         );
+        if let Some(ref guard) = _mcp_guard {
+            if let Some(ref hint) = guard.connect_hint {
+                eprintln!("{hint}");
+            }
+        }
     }
 
     // ── Resolve program binary for Landlock ──────────────────────────────────
