@@ -267,6 +267,44 @@ Use `seccomp_allow` and `seccomp_deny` to customise without rebuilding:
 - In **allowlist** mode: `seccomp_allow` adds syscalls to the allow list;
   `seccomp_deny` removes syscalls from the allow list.
 
+### Gate TUI and multiple sessions
+
+When the gate is enabled, `insilo run` starts a **shared broker** on a Unix
+socket (`.insilo-gate.sock`) in the workspace directory. The first instance
+opens a TUI window automatically; subsequent `insilo run` sessions in the same
+workspace reuse the existing broker.
+
+All gate instances from all sessions send their tool call requests through the
+broker, and all connected TUI clients see every pending request. This means:
+
+- **One TUI window covers all sessions** — you don't need a separate TUI per
+  `insilo run` instance.
+- **Reconnection works** — if the TUI window is closed, open a new one with
+  `insilo gate connect`. The new TUI immediately receives all pending requests.
+- **Multiple TUIs are supported** — run `insilo gate connect` multiple times to
+  open additional TUI windows. Approving a request in any TUI resolves it in all
+  of them.
+
+```bash
+# Open a TUI for the current workspace
+insilo gate connect
+
+# Open a TUI for a specific workspace
+insilo gate connect -w /path/to/project
+
+# Suppress the automatic TUI window
+insilo run --gate --no-gate-tui -- claude
+```
+
+Each gate process logs with its own PID. Use `--session <PID>` to filter logs
+and stats for a specific gate invocation:
+
+```bash
+insilo gate log --session 12345
+insilo gate stats --session 12345
+insilo proxy log --session 12345
+```
+
 ### Hot config reload (SIGUSR1)
 
 You can update the proxy's network zones, path rules, blocked hosts, and
@@ -428,6 +466,7 @@ insilo run --write /extra/rwdir -- claude              # extra read-write path
 ```bash
 insilo run --gate -- claude                           # enable MCP gate
 insilo run --no-gate -- claude                        # disable gate
+insilo run --gate --no-gate-tui -- claude             # gate without auto TUI window
 insilo run --network-namespace -- claude              # network namespace isolation
 insilo run --vm -- claude                             # microVM isolation
 insilo run --vm --vm-cpus 4 --vm-ram 1024 -- claude
@@ -453,6 +492,7 @@ insilo log --json              # JSON output (for piping)
 insilo log --since 5m          # last 5 minutes
 insilo log --last 20           # last 20 entries
 insilo log --count             # count matching entries
+insilo log --session 12345     # filter by session PID
 ```
 
 ### `insilo proxy`
@@ -467,18 +507,23 @@ insilo proxy log --status 5xx  # filter by HTTP status class
 insilo proxy log --reason zone3  # filter by block reason
 insilo proxy stats             # request counts, bytes, percentiles
 insilo proxy stats --json      # machine-readable stats
+insilo proxy stats --session 12345  # stats for a specific session
 ```
 
 ### `insilo gate`
 
-Gate-specific log viewer and stats.
+Gate TUI management, log viewer, and stats.
 
 ```bash
+insilo gate connect                   # open a TUI for the current workspace
+insilo gate connect -w /path/to/proj  # open a TUI for a specific workspace
 insilo gate log                       # gate audit log
 insilo gate log --decision approved   # approved only
 insilo gate log --decision auto       # auto-approved only
 insilo gate log --action bash         # filter by tool name
+insilo gate log --session 12345       # filter by gate process PID
 insilo gate stats                     # approval rates, top tools
+insilo gate stats --session 12345     # stats for a specific session
 ```
 
 ### Other commands
@@ -889,6 +934,22 @@ insilo gate log --decision denied
 
 # See stats
 insilo gate stats
+```
+
+**Step 5: Check the TUI connection**
+
+The gate TUI connects to a shared broker socket (`.insilo-gate.sock` in the
+workspace). If the TUI window isn't showing requests:
+
+```bash
+# Check if the broker socket exists
+ls -la .insilo-gate.sock
+
+# Open a new TUI window
+insilo gate connect
+
+# Clean up stale runtime files if needed
+insilo clean
 ```
 
 ---

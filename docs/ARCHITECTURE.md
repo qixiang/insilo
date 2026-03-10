@@ -164,7 +164,37 @@ auto-loads it. The gate binary:
 - Receives tool call requests via stdin/stdout (MCP protocol)
 - Checks auto-approve/auto-deny rules
 - Checks rate limits and tool allowlist
-- Falls through to TUI for human approval
+- Falls through to TUI for human approval (via broker or direct)
+
+### `broker.rs` (in the `insilo` crate)
+
+Shared multiplexer for gate and TUI connections within a workspace. All gate
+instances and TUI clients connect to a single Unix socket
+(`<workspace>/.insilo-gate.sock`). The broker:
+
+```
+              .insilo-gate.sock
+                    │
+         ┌──────── ▼ ────────┐
+         │      Broker       │
+         │                   │
+    gate ──► request    ────►── TUI₁
+    gate ──► request    ────►── TUI₂
+         │                   │
+    gate ◄── decision  ◄────── TUI (any)
+         │                   │
+         └───────────────────┘
+```
+
+- Connections self-identify via hello: `{"hello":"gate"}` or `{"hello":"tui"}`
+- Gate → broker: `{"op":"request","id":<local>,...}` — broker assigns a global
+  ID and broadcasts `{"op":"pending",...}` to all TUIs
+- TUI → broker: `{"op":"decision","id":<global>,"approved":bool}` — broker maps
+  back to the originating gate's local ID and forwards the decision
+- New TUI connections immediately receive all currently pending requests
+- When a gate disconnects, its pending requests are resolved (removed from TUIs)
+- When a TUI disconnects, requests stay queued for the next TUI
+- First `insilo run` starts the broker; subsequent instances detect it and reuse
 
 ---
 
@@ -325,14 +355,18 @@ Both the proxy and gate write JSONL access logs:
 ### Proxy log format
 
 ```json
-{"ts":1709913600.123,"method":"POST","host":"api.anthropic.com","path":"/v1/messages","status":200,"zone":1,"bytes":4096,"duration_ms":234}
+{"ts":1709913600.123,"pid":12345,"method":"POST","host":"api.anthropic.com","path":"/v1/messages","status":200,"zone":1,"bytes":4096,"duration_ms":234}
 ```
 
 ### Gate log format
 
 ```json
-{"ts":1709913600.456,"action":"Bash","input":"cargo test","decision":"approved","source":"auto","duration_ms":0}
+{"ts":1709913600.456,"pid":67890,"action":"Bash","details":"cargo test","decision":"approved","wait_ms":0}
 ```
+
+Both formats include a `pid` field: the proxy logs the `insilo run` process PID,
+and the gate logs its own process PID. Use `--session <PID>` to filter entries
+by session.
 
 The unified `insilo log` command merges both logs chronologically, with colored
 output and filtering by zone, host, action, decision, time range, etc.
