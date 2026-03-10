@@ -27,6 +27,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 mod tui;
+mod tui_remote;
 
 // ── Shared types ──────────────────────────────────────────────────────────────
 
@@ -534,6 +535,11 @@ fn open_log_file() -> Option<Arc<Mutex<fs::File>>> {
 }
 
 fn main() -> Result<()> {
+    // If invoked with --tui-connect, run as the TUI client in a separate window.
+    if let Some((sock_path, timeout)) = tui_remote::parse_tui_connect_args() {
+        return tui_remote::run_tui_client(&sock_path, timeout);
+    }
+
     let queue: SharedQueue = Arc::new(Mutex::new(VecDeque::new()));
     let running = Arc::new(AtomicBool::new(true));
     let log = open_log_file();
@@ -543,9 +549,13 @@ fn main() -> Result<()> {
     let auto_deny_rules = read_auto_deny_rules();
     let allowed_tools = read_allowed_tools();
 
-    // Spawn the ratatui TUI on a background thread.
-    // It draws on /dev/tty (independent of the MCP stdin/stdout pipes).
-    let tui_handle = {
+    // Try to open the TUI in a separate terminal window.
+    // Falls back to the local /dev/tty TUI if no terminal emulator is found.
+    let tui_handle = if let Some(handle) =
+        tui_remote::spawn_remote_tui(Arc::clone(&queue), Arc::clone(&running), timeout)
+    {
+        handle
+    } else {
         let queue = Arc::clone(&queue);
         let running = Arc::clone(&running);
         std::thread::spawn(move || {

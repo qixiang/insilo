@@ -17,5 +17,7 @@ ratatui    = "0.29"
 crossterm  = "0.28"
 glob.workspace = true
 
+[dependencies.tempfile]
+workspace = true
+
 [dev-dependencies]
-tempfile = { workspace = true }

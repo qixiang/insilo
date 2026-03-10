@@ -237,6 +237,8 @@ fn render(f: &mut Frame, app: &App) {
     let q = app.queue.lock().unwrap();
     if q.is_empty() {
         render_idle(f, area);
+    } else if q.len() == 1 {
+        render_single(f, area, &q[0], app.detail_scroll, app.timeout);
     } else {
         render_queue(f, area, &q, app.selected, app.detail_scroll, app.timeout);
     }
@@ -278,6 +280,41 @@ fn render_idle(f: &mut Frame, area: Rect) {
             .alignment(Alignment::Center),
         rows[2],
     );
+}
+
+fn render_single(
+    f: &mut Frame,
+    area: Rect,
+    req: &PendingRequest,
+    detail_scroll: u16,
+    timeout: Option<Duration>,
+) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(5), Constraint::Length(3)])
+        .split(area);
+
+    let (time_str, urgent) = if let Some(t) = timeout {
+        format_remaining(t, req.arrived_at)
+    } else {
+        (format_elapsed(req.arrived_at.elapsed()), false)
+    };
+    let border_color = if urgent { Color::Red } else { Color::Yellow };
+    let block = Block::default()
+        .title(format!(" insilo-gate  ·  {} · {} ", req.action, time_str))
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border_color));
+
+    let detail = Paragraph::new(req.details.as_str())
+        .block(block)
+        .style(Style::default().fg(Color::Gray))
+        .wrap(Wrap { trim: false })
+        .scroll((detail_scroll, 0));
+
+    f.render_widget(detail, chunks[0]);
+    render_help_bar(f, chunks[1]);
 }
 
 fn render_queue(
@@ -387,13 +424,16 @@ fn render_queue(
         f.render_widget(detail, chunks[1]);
     }
 
-    // ── Help bar ──────────────────────────────────────────────────────────────
+    render_help_bar(f, chunks[2]);
+}
+
+fn render_help_bar(f: &mut Frame, area: Rect) {
     let help_block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(Color::DarkGray));
-    let help_inner = help_block.inner(chunks[2]);
-    f.render_widget(help_block, chunks[2]);
+    let help_inner = help_block.inner(area);
+    f.render_widget(help_block, area);
 
     f.render_widget(
         Paragraph::new(Line::from(vec![
