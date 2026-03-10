@@ -561,27 +561,129 @@ See [`examples/`](../examples/) for more ready-to-use configs.
 
 ## Troubleshooting
 
-### General debugging strategy
+### When the agent won't start
 
-When the sandboxed command fails, isolate which layer is causing the problem by
-disabling them one at a time:
+If your agent fails to start (or crashes immediately) inside the sandbox, the
+problem is almost always one of the isolation layers blocking something the
+agent needs. The fastest way to find the culprit is to **disable layers one at
+a time** using `--no-*` flags until the agent starts, then fix the specific
+layer that was blocking it.
+
+#### Step 1: Disable everything to confirm it's sandbox-related
 
 ```bash
-# 1. Disable seccomp — if this fixes it, a syscall is missing from the allowlist
-insilo run --no-seccomp -- your-command
-
-# 2. Disable Landlock — if this fixes it, a filesystem path is not allowed
-insilo run --no-landlock -- your-command
-
-# 3. Disable both — if this fixes it but neither alone does, it's a combination
-insilo run --no-seccomp --no-landlock -- your-command
+insilo run --no-seccomp --no-landlock --no-gate -- your-command
 ```
 
-### Debugging seccomp (exit code 134 / SIGABRT)
+If this works, the agent itself is fine — one of the sandbox layers is the
+problem. If this still fails, the issue is outside insilo (missing binary,
+bad config, environment problem).
 
-Exit code 134 (SIGABRT) or 159 (SIGSYS) often means seccomp is blocking a
-syscall the program needs. The seccomp filter returns EPERM for blocked calls,
-which some runtimes (e.g. Node.js) respond to by aborting.
+#### Step 2: Re-enable layers one at a time
+
+Try each flag individually. The one that breaks things tells you which section
+to focus on:
+
+| Flag | What it disables | If removing this flag breaks things |
+|---|---|---|
+| `--no-landlock` | Filesystem isolation | A path the agent needs is not in the allowlist → see [Debugging Landlock](#debugging-landlock) |
+| `--no-seccomp` | Syscall filtering | A syscall the agent needs is blocked → see [Debugging seccomp](#debugging-seccomp) |
+| `--no-gate` | MCP tool approval | The gate server is misconfigured or `insilo-gate` is not installed → see [Debugging the gate](#debugging-the-gate) |
+| `--no-zone2` | Public web access | Zone 2 traffic is causing hangs or errors → see [Debugging network/proxy](#debugging-networkproxy) |
+| `--no-network-namespace` | Network namespace | Namespace setup is failing (missing `CAP_NET_ADMIN`) → see [Debugging network namespace](#debugging-network-namespace) |
+
+```bash
+# Try each one — whichever breaks it is your culprit
+insilo run --no-landlock -- your-command
+insilo run --no-seccomp -- your-command
+insilo run --no-gate -- your-command
+insilo run --no-zone2 -- your-command
+insilo run --no-network-namespace -- your-command
+```
+
+If the agent only works when **two or more** flags are disabled, you have
+issues in multiple layers — debug each one separately using the guides below.
+
+#### Step 3: Use dry-run and verbose logging
+
+These are useful regardless of which layer is the problem:
+
+```bash
+# Show the effective config without running anything
+insilo run --dry-run -- your-command
+
+# Enable verbose logging to see what insilo is doing
+INSILO_LOG=debug insilo run -- your-command
+```
+
+---
+
+### Debugging Landlock
+
+**Symptoms:** "Permission denied", EACCES errors, agent can't read/write files
+it needs, "command not found" for binaries in non-standard locations.
+
+**Step 1: Confirm Landlock is the cause**
+
+```bash
+insilo run --no-landlock -- your-command
+```
+
+If this fixes it, Landlock is blocking a path the agent needs.
+
+**Step 2: Find which paths are blocked**
+
+Use `strace` to trace file access and look for permission errors:
+
+```bash
+strace -f -e trace=open,openat,access,stat,execve -o /tmp/strace.log \
+  insilo run -- your-command
+
+# Find blocked paths
+grep "EACCES\|EPERM" /tmp/strace.log
+```
+
+**Step 3: Add the missing paths**
+
+Use `--read-only` for read access or `--write` for read-write access:
+
+```bash
+insilo run --read-only /path/that/was/blocked -- your-command
+```
+
+Or add them permanently in `insilo.toml` (tilde expansion is supported):
+
+```toml
+[sandbox]
+read_only_paths = ["~/.config/gcloud", "/opt/docs"]
+rw_paths = ["/tmp/output"]
+```
+
+**Common paths agents need:**
+
+| Path | Why |
+|---|---|
+| `~/.config/gcloud` | Google Cloud credentials (Vertex AI) |
+| `~/.local/share` | Various app data, Claude Code state |
+| `~/.npm`, `~/.cache` | Package manager caches |
+| `~/.rustup`, `~/.cargo` | Rust toolchain |
+| `~/.local/bin` | User-installed binaries (e.g. `claude`) |
+
+**"command not found":** If the binary is in a non-standard location (e.g.
+`~/.local/bin/claude`), insilo tries to detect this automatically. If it
+doesn't, add the parent directory: `--read-only ~/.local/bin`.
+
+**Landlock not supported:** Run `insilo doctor`. If Landlock shows "not
+supported", your kernel is older than 5.13. insilo degrades gracefully but
+filesystem isolation will not be active.
+
+---
+
+### Debugging seccomp
+
+**Symptoms:** Exit code 134 (SIGABRT), exit code 159 (SIGSYS), agent crashes
+immediately after starting. Node.js-based tools (Claude Code, Codex CLI) are
+most commonly affected because Node.js aborts on EPERM.
 
 **Step 1: Confirm seccomp is the cause**
 
@@ -589,7 +691,7 @@ which some runtimes (e.g. Node.js) respond to by aborting.
 insilo run --no-seccomp -- your-command
 ```
 
-If this works, seccomp is the problem.
+If this fixes it, seccomp is blocking a syscall the agent needs.
 
 **Step 2: Find which syscalls are blocked**
 
@@ -602,93 +704,167 @@ strace -f -o /tmp/strace.log insilo run -- your-command
 grep "EPERM" /tmp/strace.log | sed 's/.*<\.\.\. //' | sed 's/ .*//' | sort -u
 ```
 
-This shows the exact syscall names that need to be added to the allowlist in
-`insilo-sandbox/src/seccomp.rs`.
+**Step 3: Allow the missing syscalls**
 
-**Step 3: Report or fix**
-
-File an issue with the list of missing syscalls, or add them to the `allowed`
-array in `seccomp.rs` and rebuild.
-
-### Debugging Landlock (Permission denied / EACCES)
-
-If the sandboxed command fails with "Permission denied" when accessing files,
-Landlock is blocking access to a path outside the allowed set.
-
-**Step 1: Confirm Landlock is the cause**
-
-```bash
-insilo run --no-landlock -- your-command
-```
-
-**Step 2: Find which paths are blocked**
-
-```bash
-strace -f -e trace=open,openat,access,stat,execve -o /tmp/strace.log \
-  insilo run -- your-command
-
-# Find blocked paths
-grep "EACCES\|EPERM" /tmp/strace.log
-```
-
-**Step 3: Add the paths**
-
-Use `--read-only` for read access or `--write` for read-write access:
-
-```bash
-insilo run --read-only /path/that/was/blocked -- your-command
-```
-
-Or add them permanently in `insilo.toml`:
+Add them to your config without rebuilding:
 
 ```toml
-[sandbox]
-read_only_paths = ["/path/that/was/blocked"]
-rw_paths = ["/another/path"]
+[security]
+seccomp_allow = ["ptrace", "personality"]  # add the syscall names here
 ```
 
-### "command not found" when running `insilo run -- claude`
-
-The sandboxed process cannot find the command. Check:
-- Is `claude` installed? (`which claude` on the host)
-- The sandbox restricts `PATH` to standard locations. If the binary is in an
-  unusual location, add its parent directory with `--read-only /path/to/dir`.
-
-### Landlock not supported
-
-```
-insilo doctor
-```
-
-If Landlock shows "not supported", your kernel is older than 5.13. insilo degrades
-gracefully but filesystem isolation will not be active. Consider upgrading your
-kernel or using `--vm` for VM-level isolation.
-
-### Network namespace requires CAP_NET_ADMIN
+Or via the CLI:
 
 ```bash
-sudo setcap cap_net_admin+ep $(which insilo)
+insilo run --no-seccomp -- your-command  # workaround until you update the config
 ```
 
-Run `insilo doctor` to verify the capability is set.
+**Step 4: Consider switching profiles**
 
-### TLS certificate errors
+If many syscalls are blocked, try the denylist profile (default) instead of
+allowlist:
 
-The sandboxed process needs to trust the ephemeral CA. insilo sets `SSL_CERT_FILE`,
-`NODE_EXTRA_CA_CERTS`, and `REQUESTS_CA_BUNDLE` automatically. If your tool uses
-a different env var, set it manually:
+```toml
+[security]
+seccomp_profile = "denylist"   # blocks only known-dangerous syscalls
+```
+
+**Reporting:** If a commonly-needed syscall is missing from the default
+allowlist, file an issue with the syscall name.
+
+---
+
+### Debugging the gate
+
+**Symptoms:** Agent hangs waiting for approval, "insilo-gate not found",
+`.mcp.json` errors, agent can't use any tools.
+
+**Step 1: Confirm the gate is the cause**
+
+```bash
+insilo run --no-gate -- your-command
+```
+
+If this fixes it, the gate is the problem.
+
+**Step 2: Check that `insilo-gate` is installed**
+
+```bash
+which insilo-gate
+```
+
+If not found, install it:
+
+```bash
+cargo install --path insilo-gate
+```
+
+**Step 3: Check gate configuration**
+
+Common misconfigurations:
+
+- `timeout_secs` too low — requests are auto-denied before you can respond
+- `allowed_tools` too restrictive — the agent can't use tools it needs
+- `auto_deny` rules too broad — blocking legitimate operations
+
+```bash
+# Review effective config
+insilo config show
+
+# Check for config warnings
+insilo config validate
+```
+
+**Step 4: Review the gate audit log**
+
+```bash
+# See what was denied
+insilo gate log --decision denied
+
+# See stats
+insilo gate stats
+```
+
+---
+
+### Debugging network/proxy
+
+**Symptoms:** Agent starts but can't reach APIs, TLS certificate errors,
+HTTP 403/429 responses, "connection refused".
+
+**Step 1: Check which zone a host lands in**
+
+```bash
+insilo config check-host api.anthropic.com
+insilo config check-host us-east5-aiplatform.googleapis.com
+```
+
+**Step 2: Review the proxy log**
+
+```bash
+# See all blocked requests
+insilo proxy log --blocked
+
+# Filter by host
+insilo proxy log --host anthropic
+
+# See stats
+insilo proxy stats
+```
+
+**Step 3: Common fixes**
+
+| Problem | Fix |
+|---|---|
+| API host not in Zone 1 | Add to `allow_hosts` in config or use `--allow host` |
+| Zone 2 blocking GET requests | Check `zone2_allow_domains` or use `--zone2-allow domain` |
+| POST/PUT/DELETE blocked on Zone 2 | Zone 2 only allows GET/HEAD — add the host to `allow_hosts` for full access |
+| Rate limit hit | Check `zone2_max_requests` / `zone2_max_bytes`, or increase them |
+| Zone 2 entirely disabled | Set `zone2_enabled = true` or remove `--no-zone2` |
+
+**TLS certificate errors:** The sandboxed process needs to trust the ephemeral
+CA. insilo sets `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, and `REQUESTS_CA_BUNDLE`
+automatically. If your tool uses a different env var, set it manually:
 
 ```bash
 insilo run --env MY_CA_VAR=/tmp/insilo-ca-*.pem -- my-tool
 ```
 
-### Zone 2 requests being blocked
+---
 
-If public web requests fail, check:
-1. Is `zone2_enabled = true`?
-2. If `zone2_allow_domains` is set, is the domain listed?
-3. Is it a POST/PUT/DELETE? Zone 2 only allows GET and HEAD.
-4. Has the rate limit been hit? Check `insilo proxy stats`.
+### Debugging network namespace
+
+**Symptoms:** "Operation not permitted" during sandbox setup, errors about
+veth or nftables, agent fails before the command even runs.
+
+**Step 1: Confirm the namespace is the cause**
+
+```bash
+insilo run --no-network-namespace -- your-command
+```
+
+**Step 2: Check capabilities**
+
+Network namespace requires `CAP_NET_ADMIN`:
+
+```bash
+insilo doctor   # shows capability status
+
+# Grant the capability
+sudo setcap cap_net_admin+ep $(which insilo)
+```
+
+**Step 3: Verify with doctor**
+
+```bash
+insilo doctor
+```
+
+If network namespace shows "not supported" or "missing capability", the
+capability was not set correctly or your kernel does not support unprivileged
+user namespaces.
+
+---
 
 ### Understanding exit codes
 
@@ -703,25 +879,21 @@ If public web requests fail, check:
 Exit codes 128+N mean the process was killed by signal N. Use the table above
 to identify the signal and its likely cause.
 
-### Debugging proxy/network issues
+---
 
-If the command starts but can't reach APIs:
+### Config validation
+
+Run `insilo config validate` to catch common configuration mistakes:
 
 ```bash
-# Check which zone a host lands in
-insilo config check-host api.example.com
-
-# Review the proxy log after a session
-insilo proxy log --blocked
-
-# Enable verbose logging
-INSILO_LOG=debug insilo run -- your-command
+insilo config validate              # human-readable
+insilo config validate --json       # machine-readable (for CI)
+insilo config explain               # plain-English security summary
+insilo config diff                  # compare against defaults
 ```
 
-### Config validation warnings
-
-Run `insilo config validate` to see all warnings. Common ones:
+Common warnings:
 - Secret-like variable in `inherit_env` (use `[secrets]` instead)
 - Host entries with URL schemes or ports (use plain hostnames)
 - Duplicate entries in host lists
-- Zone 2 settings with `zone2_enabled = false`
+- Zone 2 settings present with `zone2_enabled = false`
