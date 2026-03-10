@@ -383,6 +383,9 @@ fn append_log_entry(
     } else {
         "denied"
     };
+    // INSILO_GATE_PID is the PID of the parent `insilo run` process,
+    // read once (cached in a thread-local would be overkill for a log write).
+    let pid = std::env::var("INSILO_GATE_PID").ok().and_then(|s| s.parse::<u32>().ok());
     let mut entry = json!({
         "ts": ts,
         "action": action,
@@ -390,6 +393,9 @@ fn append_log_entry(
         "decision": decision_str,
         "wait_ms": wait_ms,
     });
+    if let Some(pid) = pid {
+        entry["pid"] = serde_json::Value::Number(pid.into());
+    }
     match decision {
         GateDecision::Auto => {
             entry["auto"] = serde_json::Value::Bool(true);

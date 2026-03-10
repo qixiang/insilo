@@ -15,6 +15,7 @@ pub fn log(args: LogArgs) -> i32 {
         host: args.host,
         action: args.action,
         grep: args.grep,
+        session: args.session,
     };
     if args.timeline {
         return cmd_timeline(workspace, args.source, filter, since_threshold);
@@ -40,6 +41,7 @@ struct LogFilter {
     host: Option<String>,
     action: Option<String>,
     grep: Option<String>,
+    session: Option<u32>,
 }
 
 impl LogFilter {
@@ -59,6 +61,12 @@ impl LogFilter {
             Ok(v) => v,
             Err(_) => return false,
         };
+
+        if let Some(pid) = self.session {
+            if val["pid"].as_u64() != Some(u64::from(pid)) {
+                return false;
+            }
+        }
 
         if self.blocked_only {
             let is_blocked = match entry.source {
@@ -958,6 +966,7 @@ mod tests {
             host: None,
             action: None,
             grep: None,
+            session: None,
         };
         assert_eq!(
             cmd_log(
@@ -983,6 +992,7 @@ mod tests {
             host: Some("anthropic".into()),
             action: None,
             grep: None,
+            session: None,
         };
         assert_eq!(
             cmd_log(
@@ -1008,6 +1018,7 @@ mod tests {
             host: None,
             action: Some("bash".into()),
             grep: None,
+            session: None,
         };
         assert_eq!(
             cmd_log(
@@ -1033,6 +1044,7 @@ mod tests {
             host: None,
             action: None,
             grep: Some("anthropic".into()),
+            session: None,
         };
         assert_eq!(
             cmd_log(

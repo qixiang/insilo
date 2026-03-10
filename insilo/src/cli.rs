@@ -101,6 +101,10 @@ pub struct LogArgs {
     /// Show a visual timeline of activity (requests per minute)
     #[arg(long)]
     pub timeline: bool,
+
+    /// Filter entries by session PID (from a specific insilo run instance)
+    #[arg(long, value_name = "PID")]
+    pub session: Option<u32>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -375,6 +379,10 @@ pub enum GateSubcommand {
         /// Print only the count of matching entries (combine with filters)
         #[arg(long, short = 'c')]
         count: bool,
+
+        /// Filter entries by session PID (from a specific insilo run instance)
+        #[arg(long, value_name = "PID")]
+        session: Option<u32>,
     },
 
     /// Open the gate TUI in a new terminal window (connect to a running session)
@@ -397,6 +405,10 @@ pub enum GateSubcommand {
         /// Output stats as a single JSON object (useful for scripting)
         #[arg(long)]
         json: bool,
+
+        /// Filter entries by session PID (from a specific insilo run instance)
+        #[arg(long, value_name = "PID")]
+        session: Option<u32>,
     },
 }
 
@@ -462,6 +474,10 @@ pub enum ProxySubcommand {
         /// Print only the count of matching entries (combine with filters)
         #[arg(long, short = 'c')]
         count: bool,
+
+        /// Filter entries by session PID (from a specific insilo run instance)
+        #[arg(long, value_name = "PID")]
+        session: Option<u32>,
     },
     /// Print a summary of proxy traffic (counts, zones, top hosts, bytes, time span)
     Stats {
@@ -476,6 +492,10 @@ pub enum ProxySubcommand {
         /// Output stats as a single JSON object (useful for scripting)
         #[arg(long)]
         json: bool,
+
+        /// Filter entries by session PID (from a specific insilo run instance)
+        #[arg(long, value_name = "PID")]
+        session: Option<u32>,
     },
 }
 
@@ -1035,6 +1055,7 @@ mod tests {
                     since,
                     json,
                     count,
+                    session,
                 } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
@@ -1044,6 +1065,7 @@ mod tests {
                     assert!(since.is_none());
                     assert!(!json);
                     assert!(!count);
+                    assert!(session.is_none());
                 }
                 _ => panic!("expected Log"),
             },
@@ -1143,10 +1165,12 @@ mod tests {
                     workspace,
                     since,
                     json,
+                    session,
                 } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(since.is_none());
                     assert!(!json);
+                    assert!(session.is_none());
                 }
                 _ => panic!("expected Stats"),
             },
@@ -1173,6 +1197,7 @@ mod tests {
                     follow,
                     json,
                     count,
+                    session,
                 } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(last.is_none());
@@ -1187,6 +1212,7 @@ mod tests {
                     assert!(!follow);
                     assert!(!json);
                     assert!(!count);
+                    assert!(session.is_none());
                 }
                 other => panic!("expected Log, got {other:?}"),
             },
@@ -1259,10 +1285,12 @@ mod tests {
                     workspace,
                     since,
                     json,
+                    session,
                 } => {
                     assert_eq!(workspace, std::path::PathBuf::from("."));
                     assert!(since.is_none());
                     assert!(!json);
+                    assert!(session.is_none());
                 }
                 other => panic!("expected Stats, got {other:?}"),
             },

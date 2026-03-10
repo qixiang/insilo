@@ -15,6 +15,7 @@ pub fn gate(args: GateArgs) -> i32 {
             since,
             json,
             count,
+            session,
         } => {
             let workspace = crate::config::resolve_workspace(&workspace);
             let since_threshold = since.as_deref().and_then(parse_since_threshold);
@@ -27,6 +28,7 @@ pub fn gate(args: GateArgs) -> i32 {
                 since_threshold,
                 json,
                 count,
+                session,
             )
         }
         GateSubcommand::Connect { workspace } => {
@@ -37,10 +39,11 @@ pub fn gate(args: GateArgs) -> i32 {
             workspace,
             since,
             json,
+            session,
         } => {
             let workspace = crate::config::resolve_workspace(&workspace);
             let since_threshold = since.as_deref().and_then(parse_since_threshold);
-            cmd_stats(workspace, since_threshold, json)
+            cmd_stats(workspace, since_threshold, json, session)
         }
     }
 }
@@ -251,6 +254,7 @@ fn cmd_log(
     since_threshold: Option<u64>,
     json: bool,
     count: bool,
+    session: Option<u32>,
 ) -> i32 {
     let log_path = workspace
         .canonicalize()
@@ -291,6 +295,7 @@ fn cmd_log(
             decision.as_deref(),
             action.as_deref(),
             since_threshold,
+            session,
         ) {
             if count {
                 matched += 1;
@@ -341,6 +346,7 @@ fn cmd_log(
                 decision.as_deref(),
                 action.as_deref(),
                 since_threshold,
+                session,
             ) {
                 if json {
                     let _ = writeln!(out, "{line}");
@@ -367,13 +373,19 @@ fn passes_filter(
     decision: Option<&str>,
     action: Option<&str>,
     since_threshold: Option<u64>,
+    session: Option<u32>,
 ) -> bool {
-    if decision.is_none() && action.is_none() && since_threshold.is_none() {
+    if decision.is_none() && action.is_none() && since_threshold.is_none() && session.is_none() {
         return true;
     }
     let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
         return false;
     };
+    if let Some(pid) = session {
+        if val["pid"].as_u64() != Some(u64::from(pid)) {
+            return false;
+        }
+    }
     if let Some(d) = decision {
         let matches = match d {
             "auto" => val["auto"].as_bool() == Some(true),
@@ -459,7 +471,7 @@ pub(super) fn parse_since_threshold(s: &str) -> Option<u64> {
 
 // ── gate stats ────────────────────────────────────────────────────────────────
 
-fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i32 {
+fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool, session: Option<u32>) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
@@ -477,6 +489,9 @@ fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool) -> i3
         .filter_map(|l| serde_json::from_str(l).ok())
         .filter(|e: &serde_json::Value| {
             since_threshold.is_none_or(|t| e["ts"].as_u64().unwrap_or(0) >= t)
+        })
+        .filter(|e: &serde_json::Value| {
+            session.is_none_or(|pid| e["pid"].as_u64() == Some(u64::from(pid)))
         })
         .collect();
 
@@ -912,31 +927,31 @@ mod tests {
             r#"{"decision":"approved","action":"bash"}"#,
             None,
             None,
-            None
+            None, None
         ));
     }
 
     #[test]
     fn passes_filter_decision_match() {
         let line = r#"{"decision":"denied","action":"bash"}"#;
-        assert!(passes_filter(line, Some("denied"), None, None));
-        assert!(!passes_filter(line, Some("approved"), None, None));
+        assert!(passes_filter(line, Some("denied"), None, None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None, None));
     }
 
     #[test]
     fn passes_filter_action_substring() {
         let line = r#"{"decision":"approved","action":"file_delete"}"#;
-        assert!(passes_filter(line, None, Some("file"), None));
-        assert!(passes_filter(line, None, Some("delete"), None));
-        assert!(!passes_filter(line, None, Some("bash"), None));
+        assert!(passes_filter(line, None, Some("file"), None, None));
+        assert!(passes_filter(line, None, Some("delete"), None, None));
+        assert!(!passes_filter(line, None, Some("bash"), None, None));
     }
 
     #[test]
     fn passes_filter_both() {
         let line = r#"{"decision":"approved","action":"bash"}"#;
-        assert!(passes_filter(line, Some("approved"), Some("bash"), None));
-        assert!(!passes_filter(line, Some("denied"), Some("bash"), None));
-        assert!(!passes_filter(line, Some("approved"), Some("http"), None));
+        assert!(passes_filter(line, Some("approved"), Some("bash"), None, None));
+        assert!(!passes_filter(line, Some("denied"), Some("bash"), None, None));
+        assert!(!passes_filter(line, Some("approved"), Some("http"), None, None));
     }
 
     #[test]
@@ -944,10 +959,10 @@ mod tests {
         let line_old = r#"{"ts":1000,"decision":"approved","action":"bash","wait_ms":0}"#;
         let line_new = r#"{"ts":9999999999,"decision":"approved","action":"bash","wait_ms":0}"#;
         // threshold=5000: old entry (ts=1000) is filtered out, new (ts=huge) passes.
-        assert!(!passes_filter(line_old, None, None, Some(5000)));
-        assert!(passes_filter(line_new, None, None, Some(5000)));
+        assert!(!passes_filter(line_old, None, None, Some(5000), None));
+        assert!(passes_filter(line_new, None, None, Some(5000), None));
         // No threshold: both pass.
-        assert!(passes_filter(line_old, None, None, None));
+        assert!(passes_filter(line_old, None, None, None, None));
     }
 
     #[test]
@@ -986,6 +1001,7 @@ mod tests {
             None,
             false,
             false,
+            None,
         );
         assert_ne!(result, 0);
     }
@@ -1013,6 +1029,7 @@ mod tests {
             None,
             false,
             false,
+            None,
         );
         assert_eq!(result, 0);
     }
@@ -1038,6 +1055,7 @@ mod tests {
             None,
             false,
             false,
+            None,
         );
         assert_eq!(result, 0);
     }
@@ -1063,6 +1081,7 @@ mod tests {
             None,
             true,
             false,
+            None,
         );
         assert_eq!(result, 0);
     }
@@ -1070,7 +1089,7 @@ mod tests {
     #[test]
     fn gate_stats_missing_file_returns_nonzero() {
         let tmp = tempfile::tempdir().unwrap();
-        let result = cmd_stats(tmp.path().to_path_buf(), None, false);
+        let result = cmd_stats(tmp.path().to_path_buf(), None, false, None);
         assert_ne!(result, 0);
     }
 
@@ -1087,7 +1106,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let result = cmd_stats(tmp.path().to_path_buf(), None, false);
+        let result = cmd_stats(tmp.path().to_path_buf(), None, false, None);
         assert_eq!(result, 0);
     }
 
@@ -1107,8 +1126,8 @@ mod tests {
         // auto_deny entries have decision="denied" and auto_deny=true.
         // They should be visible under --decision denied.
         let line = r#"{"ts":1,"action":"file_delete","details":"/x","decision":"denied","wait_ms":0,"auto_deny":true}"#;
-        assert!(passes_filter(line, Some("denied"), None, None));
-        assert!(!passes_filter(line, Some("approved"), None, None));
+        assert!(passes_filter(line, Some("denied"), None, None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None, None));
     }
 
     #[test]
@@ -1129,8 +1148,8 @@ mod tests {
     fn print_entry_tui_exited_is_denied_filter() {
         // tui_exited entries have decision="denied" and should appear under --decision denied.
         let line = r#"{"ts":1,"action":"bash","details":"ls","decision":"denied","wait_ms":0,"tui_exited":true}"#;
-        assert!(passes_filter(line, Some("denied"), None, None));
-        assert!(!passes_filter(line, Some("approved"), None, None));
+        assert!(passes_filter(line, Some("denied"), None, None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None, None));
     }
 
     #[test]
@@ -1153,35 +1172,35 @@ mod tests {
         let auto_line = r#"{"ts":1,"action":"read_file","details":"/f","decision":"approved","wait_ms":0,"auto":true}"#;
         let human_line =
             r#"{"ts":1,"action":"read_file","details":"/f","decision":"approved","wait_ms":0}"#;
-        assert!(passes_filter(auto_line, Some("auto"), None, None));
-        assert!(!passes_filter(human_line, Some("auto"), None, None));
+        assert!(passes_filter(auto_line, Some("auto"), None, None, None));
+        assert!(!passes_filter(human_line, Some("auto"), None, None, None));
         // auto entries still appear under --decision approved.
-        assert!(passes_filter(auto_line, Some("approved"), None, None));
+        assert!(passes_filter(auto_line, Some("approved"), None, None, None));
     }
 
     #[test]
     fn passes_filter_decision_auto_deny_alias() {
         let line = r#"{"ts":1,"action":"file_delete","details":"/x","decision":"denied","wait_ms":0,"auto_deny":true}"#;
-        assert!(passes_filter(line, Some("auto_deny"), None, None));
-        assert!(!passes_filter(line, Some("auto"), None, None));
-        assert!(!passes_filter(line, Some("approved"), None, None));
-        assert!(passes_filter(line, Some("denied"), None, None));
+        assert!(passes_filter(line, Some("auto_deny"), None, None, None));
+        assert!(!passes_filter(line, Some("auto"), None, None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None, None));
+        assert!(passes_filter(line, Some("denied"), None, None, None));
     }
 
     #[test]
     fn passes_filter_decision_rate_limited_alias() {
         let line = r#"{"ts":1,"action":"bash","details":"x","decision":"denied","wait_ms":0,"rate_limited":true}"#;
-        assert!(passes_filter(line, Some("rate_limited"), None, None));
-        assert!(!passes_filter(line, Some("auto_deny"), None, None));
-        assert!(passes_filter(line, Some("denied"), None, None));
+        assert!(passes_filter(line, Some("rate_limited"), None, None, None));
+        assert!(!passes_filter(line, Some("auto_deny"), None, None, None));
+        assert!(passes_filter(line, Some("denied"), None, None, None));
     }
 
     #[test]
     fn passes_filter_decision_tui_exited_alias() {
         let line = r#"{"ts":1,"action":"bash","details":"ls","decision":"denied","wait_ms":0,"tui_exited":true}"#;
-        assert!(passes_filter(line, Some("tui_exited"), None, None));
-        assert!(!passes_filter(line, Some("rate_limited"), None, None));
-        assert!(passes_filter(line, Some("denied"), None, None));
+        assert!(passes_filter(line, Some("tui_exited"), None, None, None));
+        assert!(!passes_filter(line, Some("rate_limited"), None, None, None));
+        assert!(passes_filter(line, Some("denied"), None, None, None));
     }
 
     #[test]
@@ -1200,7 +1219,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, false), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, false, None), 0);
     }
 
     #[test]
@@ -1218,7 +1237,7 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, false), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, false, None), 0);
     }
 
     #[test]
@@ -1242,6 +1261,7 @@ mod tests {
             None,
             false,
             true,
+            None,
         );
         assert_eq!(result, 0);
     }
@@ -1268,6 +1288,7 @@ mod tests {
             None,
             false,
             true,
+            None,
         );
         assert_eq!(result, 0);
     }
@@ -1283,7 +1304,7 @@ mod tests {
                 r#"{"ts":1704067260,"action":"file_delete","details":"/tmp/x","decision":"denied","wait_ms":30000}"#, "\n",
             ),
         ).unwrap();
-        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, true), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), None, true, None), 0);
     }
 
     #[test]
@@ -1299,15 +1320,15 @@ mod tests {
             ),
         ).unwrap();
         // With a threshold that excludes the old entry, stats should still succeed.
-        assert_eq!(cmd_stats(tmp.path().to_path_buf(), Some(5000), false), 0);
+        assert_eq!(cmd_stats(tmp.path().to_path_buf(), Some(5000), false, None), 0);
     }
 
     #[test]
     fn passes_filter_decision_not_allowed_alias() {
         let line = r#"{"ts":1,"action":"write_file","details":"/etc","decision":"denied","wait_ms":0,"not_allowed":true}"#;
-        assert!(passes_filter(line, Some("not_allowed"), None, None));
-        assert!(!passes_filter(line, Some("auto_deny"), None, None));
-        assert!(!passes_filter(line, Some("approved"), None, None));
-        assert!(passes_filter(line, Some("denied"), None, None));
+        assert!(passes_filter(line, Some("not_allowed"), None, None, None));
+        assert!(!passes_filter(line, Some("auto_deny"), None, None, None));
+        assert!(!passes_filter(line, Some("approved"), None, None, None));
+        assert!(passes_filter(line, Some("denied"), None, None, None));
     }
 }

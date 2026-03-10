@@ -27,6 +27,8 @@ use crate::zone::Zone;
 #[derive(Clone)]
 pub struct AccessLog {
     file: Arc<Mutex<fs::File>>,
+    /// PID of the `insilo run` process that owns this log.
+    pid: u32,
 }
 
 impl AccessLog {
@@ -38,6 +40,7 @@ impl AccessLog {
             .open(path)?;
         Ok(Self {
             file: Arc::new(Mutex::new(file)),
+            pid: std::process::id(),
         })
     }
 
@@ -64,6 +67,7 @@ impl AccessLog {
     ) {
         self.write(&json!({
             "ts": now_ts(),
+            "pid": self.pid,
             "zone": zone_num(zone),
             "method": method,
             "host": host,
@@ -86,6 +90,7 @@ impl AccessLog {
     ) {
         self.write(&json!({
             "ts": now_ts(),
+            "pid": self.pid,
             "zone": zone_num(zone),
             "method": method,
             "host": host,

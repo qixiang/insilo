@@ -241,6 +241,10 @@ impl McpJsonGuard {
                 serde_json::Value::String(serde_json::to_string(allowed_tools)?),
             );
         }
+        env.insert(
+            "INSILO_GATE_PID".into(),
+            serde_json::Value::String(std::process::id().to_string()),
+        );
         if let Some(ref sock_path) = tui_socket_path {
             env.insert(
                 "INSILO_GATE_TUI_SOCKET".into(),
