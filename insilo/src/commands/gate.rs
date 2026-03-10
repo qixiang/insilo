@@ -163,7 +163,6 @@ fn cmd_connect(workspace: PathBuf) -> i32 {
 }
 
 fn spawn_tui(gate_bin: &std::path::Path, sock_path: &str) -> i32 {
-    // Try to open in a new terminal window; otherwise run inline.
     if let Some((term_bin, term_args)) = find_terminal() {
         let mut cmd = std::process::Command::new(&term_bin);
         for arg in &term_args {
@@ -187,25 +186,17 @@ fn spawn_tui(gate_bin: &std::path::Path, sock_path: &str) -> i32 {
             }
             Err(e) => {
                 eprintln!("insilo: failed to spawn terminal {term_bin}: {e}");
-                eprintln!("  falling back to inline TUI");
             }
         }
+    } else {
+        eprintln!("insilo: no terminal emulator found (set $INSILO_TERMINAL or $TERMINAL)");
     }
 
-    // Fallback: run inline.
-    eprintln!("insilo: running gate TUI inline (connect to {sock_path})");
-    let status = std::process::Command::new(gate_bin)
-        .arg("--tui-connect")
-        .arg(sock_path)
-        .status();
-    match status {
-        Ok(s) if s.success() => 0,
-        Ok(s) => s.code().unwrap_or(1),
-        Err(e) => {
-            eprintln!("insilo: failed to run insilo-gate: {e}");
-            1
-        }
-    }
+    // Don't fall back to inline — it would take over the current terminal
+    // which is likely running `insilo run`.  Print the manual command instead.
+    eprintln!("  run manually in a separate terminal:");
+    eprintln!("  {} --tui-connect {sock_path}", gate_bin.display());
+    1
 }
 
 /// (binary_name, args_before_command)

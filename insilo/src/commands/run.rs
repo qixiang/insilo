@@ -123,7 +123,8 @@ impl McpJsonGuard {
         // Record current log size so we can read only this session's entries later.
         let log_start_offset = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
 
-        if path.exists() {
+        // Track whether we created .mcp.json (and should delete it on drop).
+        let mcp_created = if path.exists() {
             let content = std::fs::read_to_string(&path).unwrap_or_default();
             if !content.contains("insilo-gate") {
                 warn!(
@@ -132,20 +133,14 @@ impl McpJsonGuard {
                     gate_binary.display()
                 );
             }
-            return Ok(Self {
-                created: None,
-                log_path,
-                log_start_offset,
-                sock_dir: None,
-                sock_ref: None,
-                _term_child: None,
-                connect_hint: None,
-            });
-        }
+            false
+        } else {
+            true
+        };
 
         // Create a Unix socket for the remote gate TUI.  The socket is always
-        // created so `insilo gate connect` can attach later; whether we also
-        // auto-spawn a terminal depends on `no_tui` and terminal availability.
+        // created (even when .mcp.json already exists from another instance)
+        // so each session gets its own TUI and `insilo gate connect` can attach.
         let mut sock_dir = None;
         let mut sock_ref = None;
         let mut term_child = None;
@@ -253,21 +248,25 @@ impl McpJsonGuard {
             );
         }
 
-        let mcp = serde_json::json!({
-            "mcpServers": {
-                "insilo-gate": {
-                    "command": gate_binary.display().to_string(),
-                    "args": [],
-                    "env": serde_json::Value::Object(env),
+        if mcp_created {
+            let mcp = serde_json::json!({
+                "mcpServers": {
+                    "insilo-gate": {
+                        "command": gate_binary.display().to_string(),
+                        "args": [],
+                        "env": serde_json::Value::Object(env),
+                    }
                 }
-            }
-        });
-        let json_str = serde_json::to_string_pretty(&mcp)?;
-        std::fs::write(&path, format!("{json_str}\n"))?;
-        info!(path = %path.display(), log = %log_path.display(), "gate: wrote .mcp.json");
+            });
+            let json_str = serde_json::to_string_pretty(&mcp)?;
+            std::fs::write(&path, format!("{json_str}\n"))?;
+            info!(path = %path.display(), log = %log_path.display(), "gate: wrote .mcp.json");
+        }
+
         let connect_hint = if tui_socket_path.is_some() {
+            let pid = std::process::id();
             Some(format!(
-                "  gate: to {}open the TUI: insilo gate connect -w {}",
+                "  gate (pid {pid}): to {}open the TUI: insilo gate connect -w {}",
                 if term_child.is_some() { "re" } else { "" },
                 workspace_canon.display()
             ))
@@ -276,7 +275,7 @@ impl McpJsonGuard {
         };
 
         Ok(Self {
-            created: Some(path),
+            created: if mcp_created { Some(path) } else { None },
             log_path,
             log_start_offset,
             sock_dir,
