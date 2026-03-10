@@ -36,10 +36,56 @@ fn find_gate_binary() -> anyhow::Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("insilo-gate binary not found alongside insilo or on PATH"))
 }
 
+// ── Terminal detection (for remote gate TUI) ────────────────────────────────
+
+/// (binary_name, args_before_command)
+const TERMINAL_CANDIDATES: &[(&str, &[&str])] = &[
+    ("kitty", &["--title", "insilo-gate", "--"]),
+    ("alacritty", &["--title", "insilo-gate", "-e"]),
+    ("wezterm", &["start", "--"]),
+    ("foot", &["--title", "insilo-gate", "--"]),
+    ("gnome-terminal", &["--title", "insilo-gate", "--"]),
+    ("konsole", &["-e"]),
+    ("xfce4-terminal", &["--title", "insilo-gate", "-e"]),
+    ("xterm", &["-title", "insilo-gate", "-e"]),
+];
+
+fn find_terminal() -> Option<(String, Vec<String>)> {
+    for var in ["INSILO_TERMINAL", "TERMINAL"] {
+        if let Ok(term) = std::env::var(var) {
+            if command_exists(&term) {
+                return Some((term, vec!["-e".to_string()]));
+            }
+        }
+    }
+    for (name, args) in TERMINAL_CANDIDATES {
+        if command_exists(name) {
+            return Some((
+                name.to_string(),
+                args.iter().map(|s| s.to_string()).collect(),
+            ));
+        }
+    }
+    None
+}
+
+fn command_exists(name: &str) -> bool {
+    std::process::Command::new("which")
+        .arg(name)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// RAII guard that writes `.mcp.json` to the workspace and removes it on drop.
 ///
 /// If `.mcp.json` already exists the guard is a no-op (prints a warning if
 /// `insilo-gate` is missing from the file so the user can add it manually).
+///
+/// When a terminal emulator is available, the guard also spawns the gate TUI
+/// in a separate window **outside** the sandbox so the terminal can read its
+/// own config files without Landlock interference.
 struct McpJsonGuard {
     /// `Some(path)` if we created the file and must delete it on drop.
     created: Option<PathBuf>,
@@ -47,6 +93,10 @@ struct McpJsonGuard {
     log_path: PathBuf,
     /// Byte offset at session start — only entries after this are from this session.
     log_start_offset: u64,
+    /// Temp dir holding the Unix socket (kept alive until drop).
+    sock_dir: Option<tempfile::TempDir>,
+    /// Terminal child process (killed on drop if still running).
+    _term_child: Option<std::process::Child>,
 }
 
 impl McpJsonGuard {
@@ -81,7 +131,53 @@ impl McpJsonGuard {
                 created: None,
                 log_path,
                 log_start_offset,
+                sock_dir: None,
+                _term_child: None,
             });
+        }
+
+        // Spawn the gate TUI in a separate terminal window (outside the sandbox).
+        // The TUI client connects to a Unix socket; the gate MCP server (inside
+        // the sandbox) acts as the socket server.
+        let mut sock_dir = None;
+        let mut term_child = None;
+        let mut tui_socket_path = None;
+
+        if let Some((term_bin, term_args)) = find_terminal() {
+            if let Ok(dir) = tempfile::tempdir() {
+                let sock_path = dir.path().join("gate.sock");
+                let mut cmd = std::process::Command::new(&term_bin);
+                for arg in &term_args {
+                    cmd.arg(arg);
+                }
+                cmd.arg(gate_binary)
+                    .arg("--tui-connect")
+                    .arg(&sock_path);
+                if let Some(secs) = timeout_secs {
+                    cmd.arg("--timeout").arg(secs.to_string());
+                }
+                match cmd
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => {
+                        info!(
+                            terminal = %term_bin,
+                            pid = child.id(),
+                            socket = %sock_path.display(),
+                            "gate: TUI opened in separate terminal"
+                        );
+                        tui_socket_path = Some(sock_path);
+                        term_child = Some(child);
+                        sock_dir = Some(dir);
+                    }
+                    Err(e) => {
+                        warn!("gate: failed to spawn terminal {term_bin}: {e}");
+                    }
+                }
+            }
         }
 
         // Build the env block for the MCP server entry.
@@ -91,6 +187,7 @@ impl McpJsonGuard {
         // INSILO_GATE_RATE_LIMIT      — max non-auto calls per minute.
         // INSILO_GATE_AUTO_DENY_RULES — JSON array of {action, pattern?} auto-deny rules.
         // INSILO_GATE_ALLOWED_TOOLS   — JSON array of allowed tool names (empty = all allowed).
+        // INSILO_GATE_TUI_SOCKET      — Unix socket path for remote TUI (spawned by insilo run).
         let mut env = serde_json::Map::new();
         env.insert(
             "INSILO_GATE_LOG".into(),
@@ -126,6 +223,12 @@ impl McpJsonGuard {
                 serde_json::Value::String(serde_json::to_string(allowed_tools)?),
             );
         }
+        if let Some(ref sock_path) = tui_socket_path {
+            env.insert(
+                "INSILO_GATE_TUI_SOCKET".into(),
+                serde_json::Value::String(sock_path.display().to_string()),
+            );
+        }
 
         let mcp = serde_json::json!({
             "mcpServers": {
@@ -143,6 +246,8 @@ impl McpJsonGuard {
             created: Some(path),
             log_path,
             log_start_offset,
+            sock_dir: sock_dir,
+            _term_child: term_child,
         })
     }
 
@@ -475,7 +580,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     // Merge config + CLI read-write paths and validate all exist.
-    let extra_rw_resolved: Vec<PathBuf> = cfg
+    let mut extra_rw_resolved: Vec<PathBuf> = cfg
         .sandbox
         .rw_paths
         .iter()
@@ -694,7 +799,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         if let Some(parent) = gate_bin.parent() {
             extra_ro_paths.push(parent.to_path_buf());
         }
-        _mcp_guard = Some(McpJsonGuard::setup(
+        let guard = McpJsonGuard::setup(
             &cfg.sandbox.workspace,
             &gate_bin,
             cfg.gate.timeout_secs,
@@ -702,7 +807,12 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             cfg.gate.max_calls_per_minute,
             &cfg.gate.auto_deny,
             &cfg.gate.allowed_tools,
-        )?);
+        )?;
+        // Allow the sandboxed gate process to bind/connect the Unix socket.
+        if let Some(ref dir) = guard.sock_dir {
+            extra_rw_resolved.push(dir.path().to_path_buf());
+        }
+        _mcp_guard = Some(guard);
         info!(binary = %gate_bin.display(), "gate: enabled");
     } else {
         _mcp_guard = None;

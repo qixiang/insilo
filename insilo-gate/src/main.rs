@@ -549,9 +549,30 @@ fn main() -> Result<()> {
     let auto_deny_rules = read_auto_deny_rules();
     let allowed_tools = read_allowed_tools();
 
-    // Try to open the TUI in a separate terminal window.
-    // Falls back to the local /dev/tty TUI if no terminal emulator is found.
-    let tui_handle = if let Some(handle) =
+    // TUI strategy (in priority order):
+    // 1. INSILO_GATE_TUI_SOCKET — terminal already spawned by `insilo run` (outside sandbox);
+    //    bind the socket and wait for the TUI client to connect.
+    // 2. spawn_remote_tui — detect a terminal emulator and spawn it ourselves (works
+    //    when not sandboxed, but may fail inside Landlock).
+    // 3. Local /dev/tty TUI — fallback when no separate terminal is available.
+    let tui_handle = if let Ok(sock_path) = std::env::var("INSILO_GATE_TUI_SOCKET") {
+        if let Some(handle) = tui_remote::serve_on_socket(
+            std::path::Path::new(&sock_path),
+            Arc::clone(&queue),
+            Arc::clone(&running),
+        ) {
+            handle
+        } else {
+            // Socket bind failed — fall back to local TUI.
+            let queue = Arc::clone(&queue);
+            let running = Arc::clone(&running);
+            std::thread::spawn(move || {
+                let result = tui::run_tui(queue, Arc::clone(&running), timeout);
+                running.store(false, Ordering::Relaxed);
+                result
+            })
+        }
+    } else if let Some(handle) =
         tui_remote::spawn_remote_tui(Arc::clone(&queue), Arc::clone(&running), timeout)
     {
         handle

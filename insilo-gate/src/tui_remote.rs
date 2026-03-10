@@ -206,12 +206,61 @@ fn run_server(
     Ok(())
 }
 
+/// Bind the given socket path and serve a single TUI client connection.
+///
+/// Used when `insilo run` (outside the sandbox) already spawned the terminal
+/// window and passed the socket path via `INSILO_GATE_TUI_SOCKET`.  The gate
+/// MCP server (inside the sandbox) calls this to bridge queue ↔ socket.
+pub fn serve_on_socket(
+    sock_path: &Path,
+    queue: SharedQueue,
+    running: Arc<AtomicBool>,
+) -> Option<std::thread::JoinHandle<Result<()>>> {
+    let listener = match UnixListener::bind(sock_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("insilo-gate: cannot bind TUI socket {}: {e}", sock_path.display());
+            return None;
+        }
+    };
+    eprintln!(
+        "insilo-gate: listening for TUI client on {}",
+        sock_path.display()
+    );
+    Some(std::thread::spawn(move || run_server(listener, queue, running)))
+}
+
 // ── Client side (TUI process) ────────────────────────────────────────────────
 
 /// Run the TUI client: connect to the Unix socket, receive pending requests,
 /// show TUI, send decisions back.
+///
+/// The socket server (MCP gate process) may not be running yet — e.g. when
+/// `insilo run` spawns this terminal before Claude Code loads `.mcp.json`.
+/// We retry the connection for up to 120 seconds before giving up.
 pub fn run_tui_client(sock_path: &Path, timeout: Option<Duration>) -> Result<()> {
-    let stream = UnixStream::connect(sock_path)?;
+    let stream = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        eprintln!(
+            "insilo-gate: waiting for gate server on {} …",
+            sock_path.display()
+        );
+        loop {
+            match UnixStream::connect(sock_path) {
+                Ok(s) => break s,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                Err(e) => {
+                    return Err(anyhow::anyhow!(
+                        "timed out waiting for gate server on {}: {e}",
+                        sock_path.display()
+                    ));
+                }
+            }
+        }
+    };
+    eprintln!("insilo-gate: connected to gate server");
     let reader_stream = stream.try_clone()?;
     let writer = Arc::new(Mutex::new(std::io::BufWriter::new(stream)));
 
