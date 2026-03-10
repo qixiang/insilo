@@ -793,7 +793,12 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         cmd.env(name, placeholder);
     }
 
-    // --env KEY=VALUE: pass non-secret env vars directly to the child.
+    // [sandbox.env] KEY = "VALUE": set env vars from config.
+    for (key, val) in &cfg.sandbox.env {
+        cmd.env(key, val);
+    }
+
+    // --env KEY=VALUE: pass non-secret env vars directly to the child (overrides config).
     for kv in &args.extra_env {
         if let Some((key, val)) = kv.split_once('=') {
             cmd.env(key, val);
@@ -2195,6 +2200,7 @@ mod tests {
                 read_only_paths: vec![],
                 rw_paths: vec![],
                 inherit_env: vec![],
+                env: std::collections::BTreeMap::new(),
             },
             network: NetworkSection {
                 zone2_enabled: zone2,
@@ -2266,6 +2272,7 @@ mod tests {
                 read_only_paths: vec![],
                 rw_paths: vec![],
                 inherit_env: vec![],
+                env: std::collections::BTreeMap::new(),
             },
             network: NetworkSection {
                 zone2_enabled: false,

@@ -150,6 +150,10 @@ timeout = "2h"                       # auto-terminate after 2 hours
 read_only_paths = ["/extra/rodir"]      # extra read-only directories
 rw_paths = ["/extra/rwdir"]           # extra read-write directories
 inherit_env = ["LANG", "TERM"]       # pass host env vars to child
+
+[sandbox.env]
+CLAUDE_CONFIG_DIR = "~/.claude"      # set env vars in the sandbox
+MY_CUSTOM_VAR = "value"              # CLI --env overrides these
 ```
 
 #### `[network]` -- zone configuration
@@ -741,6 +745,34 @@ doesn't, add the parent directory: `--read-only ~/.local/bin`.
 **Landlock not supported:** Run `insilo doctor`. If Landlock shows "not
 supported", your kernel is older than 5.13. insilo degrades gracefully but
 filesystem isolation will not be active.
+
+**Known limitation — file-level `rw_paths` and atomic writes:**
+
+Landlock tracks **inodes**, not filenames. When you add a file (not a
+directory) to `rw_paths`, Landlock grants access to the inode that exists at
+startup. If the program does an atomic write (write to temp file → rename over
+the original), the file gets a **new inode** that Landlock has no rule for —
+subsequent opens fail with EACCES.
+
+This commonly affects `~/.claude.json` (Claude Code uses atomic writes to this
+file in `$HOME`). The fix is to set `CLAUDE_CONFIG_DIR` so Claude Code writes
+its config into `~/.claude/` (a directory already in `rw_paths`) instead of
+`$HOME`:
+
+```toml
+[sandbox]
+rw_paths = ["~/.claude"]
+
+[sandbox.env]
+CLAUDE_CONFIG_DIR = "~/.claude"
+```
+
+Or via CLI: `insilo run --env CLAUDE_CONFIG_DIR=$HOME/.claude -- claude`
+
+For other programs with the same issue, check if they support a similar env
+var or config option to relocate their state files into a directory you
+control. If not, the EACCES is usually non-fatal — most programs handle the
+write failure gracefully.
 
 ---
 

@@ -58,6 +58,10 @@ pub struct SandboxSection {
     /// CLI `--inherit-env` appends to this list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inherit_env: Vec<String>,
+    /// Extra environment variables to set in the sandbox (KEY = "VALUE").
+    /// CLI `--env` appends to / overrides these.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for SandboxSection {
@@ -69,6 +73,7 @@ impl Default for SandboxSection {
             read_only_paths: Vec::new(),
             rw_paths: Vec::new(),
             inherit_env: Vec::new(),
+            env: std::collections::BTreeMap::new(),
         }
     }
 }

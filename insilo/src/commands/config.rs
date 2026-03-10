@@ -1626,6 +1626,7 @@ mod tests {
                 read_only_paths: vec![],
                 rw_paths: vec![],
                 inherit_env: vec![],
+                env: std::collections::BTreeMap::new(),
             },
             network: NetworkSection {
                 zone2_enabled: true,
