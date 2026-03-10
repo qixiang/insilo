@@ -93,10 +93,6 @@ struct McpJsonGuard {
     log_path: PathBuf,
     /// Byte offset at session start — only entries after this are from this session.
     log_start_offset: u64,
-    /// Temp dir holding the Unix socket (kept alive until drop).
-    sock_dir: Option<tempfile::TempDir>,
-    /// Socket ref file in workspace (cleaned up on drop).
-    sock_ref: Option<PathBuf>,
     /// Terminal child process (killed on drop if still running).
     _term_child: Option<std::process::Child>,
     /// Connect hint to print after the startup banner.
@@ -138,65 +134,67 @@ impl McpJsonGuard {
             true
         };
 
-        // Create a Unix socket for the remote gate TUI.  The socket is always
-        // created (even when .mcp.json already exists from another instance)
-        // so each session gets its own TUI and `insilo gate connect` can attach.
-        let mut sock_dir = None;
-        let mut sock_ref = None;
+        // Shared broker socket: all gate instances in this workspace connect
+        // to the same socket, and any number of TUI clients can attach.
+        let sock_path = workspace_canon.join(".insilo-gate.sock");
         let mut term_child = None;
-        let mut tui_socket_path = None;
 
-        if let Ok(dir) = tempfile::tempdir() {
-            let sock_path = dir.path().join("gate.sock");
-
-            // Write socket path + metadata to workspace so `insilo gate connect`
-            // can find it.  Each instance gets its own ref file keyed by PID.
-            let pid = std::process::id();
-            let sock_ref_path = workspace_canon.join(format!(".insilo-gate.{pid}.sock"));
-            let ref_content = format!("{}\n", sock_path.display());
-            if let Err(e) = std::fs::write(&sock_ref_path, ref_content) {
-                warn!("gate: could not write socket ref file: {e}");
-            } else {
-                sock_ref = Some(sock_ref_path);
+        // Start the broker if not already running.
+        let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let started_broker = match crate::broker::try_start_broker(&sock_path, Arc::clone(&running))
+        {
+            Ok(started) => {
+                if started {
+                    info!(path = %sock_path.display(), "gate: started broker");
+                } else {
+                    info!(path = %sock_path.display(), "gate: broker already running");
+                }
+                started
             }
+            Err(e) => {
+                warn!("gate: could not start broker: {e}");
+                false
+            }
+        };
 
-            if !no_tui {
-                if let Some((term_bin, term_args)) = find_terminal() {
-                    let mut cmd = std::process::Command::new(&term_bin);
-                    for arg in &term_args {
-                        cmd.arg(arg);
+        // Spawn TUI only for the first instance (the one that started the broker).
+        // All gates share the same broker, so one TUI window covers all sessions.
+        // Additional TUIs can be opened with `insilo gate connect`.
+        if started_broker && !no_tui {
+            if let Some((term_bin, term_args)) = find_terminal() {
+                let mut cmd = std::process::Command::new(&term_bin);
+                for arg in &term_args {
+                    cmd.arg(arg);
+                }
+                cmd.arg(gate_binary)
+                    .arg("--tui-connect")
+                    .arg(&sock_path);
+                if let Some(secs) = timeout_secs {
+                    cmd.arg("--timeout").arg(secs.to_string());
+                }
+                match cmd
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => {
+                        info!(
+                            terminal = %term_bin,
+                            pid = child.id(),
+                            socket = %sock_path.display(),
+                            "gate: TUI opened in separate terminal"
+                        );
+                        term_child = Some(child);
                     }
-                    cmd.arg(gate_binary)
-                        .arg("--tui-connect")
-                        .arg(&sock_path);
-                    if let Some(secs) = timeout_secs {
-                        cmd.arg("--timeout").arg(secs.to_string());
-                    }
-                    match cmd
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()
-                    {
-                        Ok(child) => {
-                            info!(
-                                terminal = %term_bin,
-                                pid = child.id(),
-                                socket = %sock_path.display(),
-                                "gate: TUI opened in separate terminal"
-                            );
-                            term_child = Some(child);
-                        }
-                        Err(e) => {
-                            warn!("gate: failed to spawn terminal {term_bin}: {e}");
-                        }
+                    Err(e) => {
+                        warn!("gate: failed to spawn terminal {term_bin}: {e}");
                     }
                 }
             }
-
-            tui_socket_path = Some(sock_path);
-            sock_dir = Some(dir);
         }
+
+        let tui_socket_path = Some(sock_path);
 
         // Build the env block for the MCP server entry.
         // INSILO_GATE_LOG             — where the gate appends its JSONL audit log.
@@ -241,10 +239,6 @@ impl McpJsonGuard {
                 serde_json::Value::String(serde_json::to_string(allowed_tools)?),
             );
         }
-        env.insert(
-            "INSILO_GATE_PID".into(),
-            serde_json::Value::String(std::process::id().to_string()),
-        );
         if let Some(ref sock_path) = tui_socket_path {
             env.insert(
                 "INSILO_GATE_TUI_SOCKET".into(),
@@ -268,9 +262,8 @@ impl McpJsonGuard {
         }
 
         let connect_hint = if tui_socket_path.is_some() {
-            let pid = std::process::id();
             Some(format!(
-                "  gate (pid {pid}): to {}open the TUI: insilo gate connect -w {}",
+                "  gate: to {}open the TUI: insilo gate connect -w {}",
                 if term_child.is_some() { "re" } else { "" },
                 workspace_canon.display()
             ))
@@ -282,8 +275,6 @@ impl McpJsonGuard {
             created: if mcp_created { Some(path) } else { None },
             log_path,
             log_start_offset,
-            sock_dir,
-            sock_ref,
             _term_child: term_child,
             connect_hint,
         })
@@ -324,9 +315,6 @@ impl Drop for McpJsonGuard {
             if let Err(e) = std::fs::remove_file(path) {
                 warn!("gate: could not remove .mcp.json: {e}");
             }
-        }
-        if let Some(path) = &self.sock_ref {
-            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -621,7 +609,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     // Merge config + CLI read-write paths and validate all exist.
-    let mut extra_rw_resolved: Vec<PathBuf> = cfg
+    let extra_rw_resolved: Vec<PathBuf> = cfg
         .sandbox
         .rw_paths
         .iter()
@@ -850,10 +838,6 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             &cfg.gate.allowed_tools,
             args.no_gate_tui,
         )?;
-        // Allow the sandboxed gate process to bind/connect the Unix socket.
-        if let Some(ref dir) = guard.sock_dir {
-            extra_rw_resolved.push(dir.path().to_path_buf());
-        }
         _mcp_guard = Some(guard);
         info!(binary = %gate_bin.display(), "gate: enabled");
     } else {

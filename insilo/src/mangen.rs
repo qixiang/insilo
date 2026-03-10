@@ -5,6 +5,8 @@
 //! Writes `insilo.1`, `insilo-run.1`, `insilo-init.1`, etc. to the output directory.
 
 #[allow(dead_code)]
+mod broker;
+#[allow(dead_code)]
 mod cli;
 #[allow(dead_code)]
 mod commands;

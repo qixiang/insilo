@@ -2,9 +2,15 @@
 
 use crate::cli::CleanArgs;
 
-const RUNTIME_FILES: &[&str] = &["insilo-proxy.jsonl", "insilo-gate.jsonl", ".mcp.json"];
+const RUNTIME_FILES: &[&str] = &[
+    "insilo-proxy.jsonl",
+    "insilo-gate.jsonl",
+    ".mcp.json",
+    ".insilo-gate.sock",
+];
 
 /// Glob patterns for runtime files that include dynamic components (e.g. PID).
+/// (Legacy per-instance ref files — kept for backward compatibility cleanup.)
 const RUNTIME_GLOBS: &[&str] = &[".insilo-gate.*.sock"];
 
 pub fn clean(args: CleanArgs) -> i32 {

@@ -383,19 +383,15 @@ fn append_log_entry(
     } else {
         "denied"
     };
-    // INSILO_GATE_PID is the PID of the parent `insilo run` process,
-    // read once (cached in a thread-local would be overkill for a log write).
-    let pid = std::env::var("INSILO_GATE_PID").ok().and_then(|s| s.parse::<u32>().ok());
+    let pid = std::process::id();
     let mut entry = json!({
         "ts": ts,
         "action": action,
         "details": details,
         "decision": decision_str,
         "wait_ms": wait_ms,
+        "pid": pid,
     });
-    if let Some(pid) = pid {
-        entry["pid"] = serde_json::Value::Number(pid.into());
-    }
     match decision {
         GateDecision::Auto => {
             entry["auto"] = serde_json::Value::Bool(true);
@@ -556,20 +552,20 @@ fn main() -> Result<()> {
     let allowed_tools = read_allowed_tools();
 
     // TUI strategy (in priority order):
-    // 1. INSILO_GATE_TUI_SOCKET — terminal already spawned by `insilo run` (outside sandbox);
-    //    bind the socket and wait for the TUI client to connect.
+    // 1. INSILO_GATE_TUI_SOCKET — connect to the shared broker socket started
+    //    by `insilo run` (outside the sandbox).
     // 2. spawn_remote_tui — detect a terminal emulator and spawn it ourselves (works
     //    when not sandboxed, but may fail inside Landlock).
     // 3. Local /dev/tty TUI — fallback when no separate terminal is available.
     let tui_handle = if let Ok(sock_path) = std::env::var("INSILO_GATE_TUI_SOCKET") {
-        if let Some(handle) = tui_remote::serve_on_socket(
+        if let Some(handle) = tui_remote::connect_to_broker(
             std::path::Path::new(&sock_path),
             Arc::clone(&queue),
             Arc::clone(&running),
         ) {
             handle
         } else {
-            // Socket bind failed — fall back to local TUI.
+            // Broker connection failed — fall back to local TUI.
             let queue = Arc::clone(&queue);
             let running = Arc::clone(&running);
             std::thread::spawn(move || {

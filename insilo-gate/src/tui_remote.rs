@@ -206,28 +206,154 @@ fn run_server(
     Ok(())
 }
 
-/// Bind the given socket path and serve a single TUI client connection.
+/// Connect to the broker socket as a gate client.
 ///
-/// Used when `insilo run` (outside the sandbox) already spawned the terminal
-/// window and passed the socket path via `INSILO_GATE_TUI_SOCKET`.  The gate
-/// MCP server (inside the sandbox) calls this to bridge queue ↔ socket.
-pub fn serve_on_socket(
+/// Used when `insilo run` (outside the sandbox) started a broker on a shared
+/// socket and passed the path via `INSILO_GATE_TUI_SOCKET`.  The gate MCP
+/// server connects as a client and relays queue requests/decisions through the
+/// broker.
+pub fn connect_to_broker(
     sock_path: &Path,
     queue: SharedQueue,
     running: Arc<AtomicBool>,
 ) -> Option<std::thread::JoinHandle<Result<()>>> {
-    let listener = match UnixListener::bind(sock_path) {
-        Ok(l) => l,
+    // Connect to broker with retry (broker may not be ready yet).
+    let stream = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            match UnixStream::connect(sock_path) {
+                Ok(s) => break s,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => {
+                    eprintln!(
+                        "insilo-gate: cannot connect to broker {}: {e}",
+                        sock_path.display()
+                    );
+                    return None;
+                }
+            }
+        }
+    };
+    stream.set_nonblocking(false).ok();
+    eprintln!(
+        "insilo-gate: connected to broker on {}",
+        sock_path.display()
+    );
+
+    // Send hello to identify as a gate.
+    {
+        let mut w = std::io::BufWriter::new(&stream);
+        if writeln!(w, r#"{{"hello":"gate"}}"#).is_err() {
+            eprintln!("insilo-gate: failed to send hello to broker");
+            return None;
+        }
+        let _ = w.flush();
+    }
+
+    let reader_stream = match stream.try_clone() {
+        Ok(s) => s,
         Err(e) => {
-            eprintln!("insilo-gate: cannot bind TUI socket {}: {e}", sock_path.display());
+            eprintln!("insilo-gate: clone stream: {e}");
             return None;
         }
     };
-    eprintln!(
-        "insilo-gate: listening for TUI client on {}",
-        sock_path.display()
-    );
-    Some(std::thread::spawn(move || run_server(listener, queue, running)))
+    let writer = Arc::new(Mutex::new(std::io::BufWriter::new(stream)));
+
+    Some(std::thread::spawn(move || {
+        run_broker_client(reader_stream, writer, queue, running)
+    }))
+}
+
+/// Bridge queue ↔ broker socket (gate as CLIENT of the broker).
+fn run_broker_client(
+    reader_stream: UnixStream,
+    writer: Arc<Mutex<std::io::BufWriter<UnixStream>>>,
+    queue: SharedQueue,
+    running: Arc<AtomicBool>,
+) -> Result<()> {
+    // Reader thread: receive decisions from broker.
+    let queue_for_reader = Arc::clone(&queue);
+    let reader_running = Arc::clone(&running);
+    let reader_handle = std::thread::spawn(move || {
+        let reader = BufReader::new(reader_stream);
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            if let Ok(msg) = serde_json::from_str::<Value>(&line) {
+                if msg["op"].as_str() == Some("decision") {
+                    if let (Some(id), Some(approved)) =
+                        (msg["id"].as_u64(), msg["approved"].as_bool())
+                    {
+                        let mut q = queue_for_reader.lock().unwrap();
+                        if let Some(pos) = q.iter().position(|r| r.id == id) {
+                            if let Some(item) = q.remove(pos) {
+                                drop(q);
+                                let _ = item.respond.send(approved);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        reader_running.store(false, Ordering::Relaxed);
+    });
+
+    // Writer loop: watch queue for new/resolved items and forward to broker.
+    let mut known_ids: Vec<u64> = Vec::new();
+    while running.load(Ordering::Relaxed) {
+        let (new_requests, resolved_ids) = {
+            let q = queue.lock().unwrap();
+            let current_ids: Vec<u64> = q.iter().map(|r| r.id).collect();
+            let new: Vec<(u64, String, String)> = q
+                .iter()
+                .filter(|req| !known_ids.contains(&req.id))
+                .map(|req| (req.id, req.action.clone(), req.details.clone()))
+                .collect();
+            // Find IDs that were in known_ids but are no longer in queue
+            // (resolved by auto-approve/deny).
+            let resolved: Vec<u64> = known_ids
+                .iter()
+                .filter(|id| !current_ids.contains(id))
+                .copied()
+                .collect();
+            (new, resolved)
+        };
+
+        // Send resolved notifications.
+        for id in &resolved_ids {
+            known_ids.retain(|k| k != id);
+            let msg = json!({"op": "resolved", "id": id});
+            let mut w = writer.lock().unwrap();
+            if writeln!(w, "{}", serde_json::to_string(&msg).unwrap()).is_err() {
+                running.store(false, Ordering::Relaxed);
+                break;
+            }
+            let _ = w.flush();
+        }
+
+        // Send new requests.
+        for (id, action, details) in new_requests {
+            known_ids.push(id);
+            let msg = json!({
+                "op": "request",
+                "id": id,
+                "action": action,
+                "details": details,
+            });
+            let mut w = writer.lock().unwrap();
+            if writeln!(w, "{}", serde_json::to_string(&msg).unwrap()).is_err() {
+                running.store(false, Ordering::Relaxed);
+                break;
+            }
+            let _ = w.flush();
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let _ = reader_handle.join();
+    Ok(())
 }
 
 // ── Client side (TUI process) ────────────────────────────────────────────────
@@ -260,7 +386,15 @@ pub fn run_tui_client(sock_path: &Path, timeout: Option<Duration>) -> Result<()>
             }
         }
     };
-    eprintln!("insilo-gate: connected to gate server");
+    eprintln!("insilo-gate: connected to broker");
+
+    // Identify as a TUI client.
+    {
+        let mut w = std::io::BufWriter::new(&stream);
+        writeln!(w, r#"{{"hello":"tui"}}"#)?;
+        w.flush()?;
+    }
+
     let reader_stream = stream.try_clone()?;
     let writer = Arc::new(Mutex::new(std::io::BufWriter::new(stream)));
 
