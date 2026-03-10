@@ -95,6 +95,8 @@ struct McpJsonGuard {
     log_start_offset: u64,
     /// Temp dir holding the Unix socket (kept alive until drop).
     sock_dir: Option<tempfile::TempDir>,
+    /// Socket ref file in workspace (cleaned up on drop).
+    sock_ref: Option<PathBuf>,
     /// Terminal child process (killed on drop if still running).
     _term_child: Option<std::process::Child>,
 }
@@ -108,6 +110,7 @@ impl McpJsonGuard {
         max_calls_per_minute: Option<u32>,
         auto_deny_rules: &[crate::config::GateAutoApproveRule],
         allowed_tools: &[String],
+        no_tui: bool,
     ) -> anyhow::Result<Self> {
         let workspace_canon = workspace
             .canonicalize()
@@ -132,52 +135,74 @@ impl McpJsonGuard {
                 log_path,
                 log_start_offset,
                 sock_dir: None,
+                sock_ref: None,
                 _term_child: None,
             });
         }
 
-        // Spawn the gate TUI in a separate terminal window (outside the sandbox).
-        // The TUI client connects to a Unix socket; the gate MCP server (inside
-        // the sandbox) acts as the socket server.
+        // Create a Unix socket for the remote gate TUI.  The socket is always
+        // created so `insilo gate connect` can attach later; whether we also
+        // auto-spawn a terminal depends on `no_tui` and terminal availability.
         let mut sock_dir = None;
+        let mut sock_ref = None;
         let mut term_child = None;
         let mut tui_socket_path = None;
 
-        if let Some((term_bin, term_args)) = find_terminal() {
-            if let Ok(dir) = tempfile::tempdir() {
-                let sock_path = dir.path().join("gate.sock");
-                let mut cmd = std::process::Command::new(&term_bin);
-                for arg in &term_args {
-                    cmd.arg(arg);
-                }
-                cmd.arg(gate_binary)
-                    .arg("--tui-connect")
-                    .arg(&sock_path);
-                if let Some(secs) = timeout_secs {
-                    cmd.arg("--timeout").arg(secs.to_string());
-                }
-                match cmd
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
-                {
-                    Ok(child) => {
-                        info!(
-                            terminal = %term_bin,
-                            pid = child.id(),
-                            socket = %sock_path.display(),
-                            "gate: TUI opened in separate terminal"
-                        );
-                        tui_socket_path = Some(sock_path);
-                        term_child = Some(child);
-                        sock_dir = Some(dir);
+        if let Ok(dir) = tempfile::tempdir() {
+            let sock_path = dir.path().join("gate.sock");
+
+            // Write socket path to workspace so `insilo gate connect` can find it.
+            let sock_ref_path = workspace_canon.join(".insilo-gate.sock");
+            if let Err(e) = std::fs::write(&sock_ref_path, sock_path.display().to_string()) {
+                warn!("gate: could not write socket ref file: {e}");
+            } else {
+                sock_ref = Some(sock_ref_path);
+            }
+
+            if !no_tui {
+                if let Some((term_bin, term_args)) = find_terminal() {
+                    let mut cmd = std::process::Command::new(&term_bin);
+                    for arg in &term_args {
+                        cmd.arg(arg);
                     }
-                    Err(e) => {
-                        warn!("gate: failed to spawn terminal {term_bin}: {e}");
+                    cmd.arg(gate_binary)
+                        .arg("--tui-connect")
+                        .arg(&sock_path);
+                    if let Some(secs) = timeout_secs {
+                        cmd.arg("--timeout").arg(secs.to_string());
+                    }
+                    match cmd
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                    {
+                        Ok(child) => {
+                            info!(
+                                terminal = %term_bin,
+                                pid = child.id(),
+                                socket = %sock_path.display(),
+                                "gate: TUI opened in separate terminal"
+                            );
+                            term_child = Some(child);
+                        }
+                        Err(e) => {
+                            warn!("gate: failed to spawn terminal {term_bin}: {e}");
+                        }
                     }
                 }
             }
+
+            if term_child.is_none() {
+                // Either --no-gate-tui, no terminal found, or spawn failed.
+                eprintln!(
+                    "gate: TUI socket ready — connect with:\n  insilo gate connect -w {}",
+                    workspace_canon.display()
+                );
+            }
+
+            tui_socket_path = Some(sock_path);
+            sock_dir = Some(dir);
         }
 
         // Build the env block for the MCP server entry.
@@ -246,7 +271,8 @@ impl McpJsonGuard {
             created: Some(path),
             log_path,
             log_start_offset,
-            sock_dir: sock_dir,
+            sock_dir,
+            sock_ref,
             _term_child: term_child,
         })
     }
@@ -286,6 +312,9 @@ impl Drop for McpJsonGuard {
             if let Err(e) = std::fs::remove_file(path) {
                 warn!("gate: could not remove .mcp.json: {e}");
             }
+        }
+        if let Some(path) = &self.sock_ref {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -807,6 +836,7 @@ fn run_inner(args: RunArgs) -> anyhow::Result<i32> {
             cfg.gate.max_calls_per_minute,
             &cfg.gate.auto_deny,
             &cfg.gate.allowed_tools,
+            args.no_gate_tui,
         )?;
         // Allow the sandboxed gate process to bind/connect the Unix socket.
         if let Some(ref dir) = guard.sock_dir {
@@ -2768,6 +2798,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             no_gate: false,
+            no_gate_tui: false,
             network_namespace: false,
             no_network_namespace: false,
             vm: false,
@@ -2809,6 +2840,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             no_gate: false,
+            no_gate_tui: false,
             network_namespace: false,
             no_network_namespace: false,
             vm: false,
@@ -2850,6 +2882,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             no_gate: false,
+            no_gate_tui: false,
             network_namespace: false,
             no_network_namespace: false,
             vm: false,
@@ -2893,6 +2926,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             no_gate: false,
+            no_gate_tui: false,
             network_namespace: false,
             no_network_namespace: false,
             vm: false,
@@ -2940,6 +2974,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             no_gate: false,
+            no_gate_tui: false,
             network_namespace: false,
             no_network_namespace: false,
             vm: false,
@@ -2982,6 +3017,7 @@ mod tests {
             no_seccomp: false,
             no_landlock: false,
             no_gate: false,
+            no_gate_tui: false,
             network_namespace: false,
             no_network_namespace: false,
             vm: false,

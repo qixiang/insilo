@@ -2,7 +2,12 @@
 
 use crate::cli::CleanArgs;
 
-const RUNTIME_FILES: &[&str] = &["insilo-proxy.jsonl", "insilo-gate.jsonl", ".mcp.json"];
+const RUNTIME_FILES: &[&str] = &[
+    "insilo-proxy.jsonl",
+    "insilo-gate.jsonl",
+    ".mcp.json",
+    ".insilo-gate.sock",
+];
 
 pub fn clean(args: CleanArgs) -> i32 {
     let resolved = crate::config::resolve_workspace(&args.workspace);

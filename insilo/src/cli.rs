@@ -171,6 +171,11 @@ pub struct RunArgs {
     #[arg(long, conflicts_with = "gate")]
     pub no_gate: bool,
 
+    /// Don't auto-open the gate TUI window; print the connect command instead.
+    /// Use `insilo gate connect` to open it manually later.
+    #[arg(long)]
+    pub no_gate_tui: bool,
+
     /// Disable seccomp-BPF syscall filtering for this session (for debugging)
     #[arg(long)]
     pub no_seccomp: bool,
@@ -370,6 +375,13 @@ pub enum GateSubcommand {
         /// Print only the count of matching entries (combine with filters)
         #[arg(long, short = 'c')]
         count: bool,
+    },
+
+    /// Open the gate TUI in a new terminal window (connect to a running session)
+    Connect {
+        /// Workspace directory containing the socket file (default: .)
+        #[arg(short, long, value_name = "DIR", default_value = ".")]
+        workspace: std::path::PathBuf,
     },
 
     /// Print a summary of gate decisions (counts, top actions, time span)

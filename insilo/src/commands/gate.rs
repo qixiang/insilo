@@ -29,6 +29,10 @@ pub fn gate(args: GateArgs) -> i32 {
                 count,
             )
         }
+        GateSubcommand::Connect { workspace } => {
+            let workspace = crate::config::resolve_workspace(&workspace);
+            cmd_connect(workspace)
+        }
         GateSubcommand::Stats {
             workspace,
             since,
@@ -39,6 +43,130 @@ pub fn gate(args: GateArgs) -> i32 {
             cmd_stats(workspace, since_threshold, json)
         }
     }
+}
+
+// ── gate connect ─────────────────────────────────────────────────────────────
+
+fn cmd_connect(workspace: PathBuf) -> i32 {
+    let workspace_canon = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.clone());
+    let sock_ref_path = workspace_canon.join(".insilo-gate.sock");
+
+    if !sock_ref_path.exists() {
+        eprintln!(
+            "insilo: no active gate session found in {}",
+            workspace_canon.display()
+        );
+        eprintln!("  (start one with: insilo run --gate -- <command>)");
+        return 1;
+    }
+
+    let sock_path = match std::fs::read_to_string(&sock_ref_path) {
+        Ok(p) => p.trim().to_string(),
+        Err(e) => {
+            eprintln!("insilo: cannot read socket ref file: {e}");
+            return 1;
+        }
+    };
+
+    if sock_path.is_empty() {
+        eprintln!("insilo: socket ref file is empty");
+        return 1;
+    }
+
+    // Find insilo-gate binary.
+    let gate_bin = match super::doctor::find_gate_binary() {
+        Some(p) => p,
+        None => {
+            eprintln!("insilo: insilo-gate binary not found");
+            return 1;
+        }
+    };
+
+    // Try to open in a new terminal window; otherwise run inline.
+    if let Some((term_bin, term_args)) = find_terminal() {
+        let mut cmd = std::process::Command::new(&term_bin);
+        for arg in &term_args {
+            cmd.arg(arg);
+        }
+        cmd.arg(&gate_bin)
+            .arg("--tui-connect")
+            .arg(&sock_path);
+        match cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => {
+                eprintln!(
+                    "insilo: gate TUI opened in {term_bin} (pid {})",
+                    child.id()
+                );
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("insilo: failed to spawn terminal {term_bin}: {e}");
+                eprintln!("  falling back to inline TUI");
+            }
+        }
+    }
+
+    // Fallback: run inline.
+    eprintln!("insilo: running gate TUI inline (connect to {sock_path})");
+    let status = std::process::Command::new(&gate_bin)
+        .arg("--tui-connect")
+        .arg(&sock_path)
+        .status();
+    match status {
+        Ok(s) if s.success() => 0,
+        Ok(s) => s.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("insilo: failed to run insilo-gate: {e}");
+            1
+        }
+    }
+}
+
+/// (binary_name, args_before_command)
+const TERMINAL_CANDIDATES: &[(&str, &[&str])] = &[
+    ("kitty", &["--title", "insilo-gate", "--"]),
+    ("alacritty", &["--title", "insilo-gate", "-e"]),
+    ("wezterm", &["start", "--"]),
+    ("foot", &["--title", "insilo-gate", "--"]),
+    ("gnome-terminal", &["--title", "insilo-gate", "--"]),
+    ("konsole", &["-e"]),
+    ("xfce4-terminal", &["--title", "insilo-gate", "-e"]),
+    ("xterm", &["-title", "insilo-gate", "-e"]),
+];
+
+fn find_terminal() -> Option<(String, Vec<String>)> {
+    for var in ["INSILO_TERMINAL", "TERMINAL"] {
+        if let Ok(term) = std::env::var(var) {
+            if command_exists(&term) {
+                return Some((term, vec!["-e".to_string()]));
+            }
+        }
+    }
+    for (name, args) in TERMINAL_CANDIDATES {
+        if command_exists(name) {
+            return Some((
+                name.to_string(),
+                args.iter().map(|s| s.to_string()).collect(),
+            ));
+        }
+    }
+    None
+}
+
+fn command_exists(name: &str) -> bool {
+    std::process::Command::new("which")
+        .arg(name)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 // ── gate log ──────────────────────────────────────────────────────────────────
