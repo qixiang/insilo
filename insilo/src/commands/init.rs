@@ -4,18 +4,8 @@ use std::path::PathBuf;
 
 const DEFAULT_CONFIG: &str = include_str!("../../../data/config.toml");
 
-// Shared base config (sandbox, network, gate, security defaults).
-const PRESET_BASE: &str = include_str!("../../../data/presets/base.toml");
-
-// Per-preset TOML overlays (only for presets that override base scalars).
-const OVERLAY_CLAUDE: &str = include_str!("../../../data/presets/claude.toml");
-
-// Host lists: one hostname per line, # comments and blank lines ignored.
-const HOSTS_GLOBAL: &str = include_str!("../../../data/presets/hosts/global.txt");
-const HOSTS_CLAUDE: &str = include_str!("../../../data/presets/hosts/claude.txt");
-const HOSTS_OPENCODE: &str = include_str!("../../../data/presets/hosts/opencode.txt");
-const HOSTS_AIDER: &str = include_str!("../../../data/presets/hosts/aider.txt");
-const HOSTS_CODEX: &str = include_str!("../../../data/presets/hosts/codex.txt");
+// Auto-generated preset registry from data/presets/ (see build.rs).
+include!(concat!(env!("OUT_DIR"), "/presets_generated.rs"));
 
 /// Deep-merge `overlay` into `base`. Nested tables are merged recursively;
 /// scalars and arrays are overridden by the overlay.
@@ -45,23 +35,17 @@ fn parse_hosts(s: &str) -> Vec<toml::Value> {
 
 /// Return a merged preset config (base + overlay + hosts) for a known agent.
 fn preset_config(name: &str) -> Option<String> {
-    let (hosts_str, overlay_str) = match name {
-        "claude" => (HOSTS_CLAUDE, Some(OVERLAY_CLAUDE)),
-        "opencode" => (HOSTS_OPENCODE, None),
-        "aider" => (HOSTS_AIDER, None),
-        "codex" => (HOSTS_CODEX, None),
-        _ => return None,
-    };
+    let entry = PRESETS.iter().find(|p| p.name == name)?;
 
     let mut cfg: toml::Value = PRESET_BASE.parse().expect("invalid base.toml");
-    if let Some(ov) = overlay_str {
+    if let Some(ov) = entry.overlay {
         let overlay: toml::Value = ov.parse().expect("invalid preset toml");
         merge_toml(&mut cfg, overlay);
     }
 
     // Combine global + preset-specific hosts into allow_hosts.
     let mut hosts = parse_hosts(HOSTS_GLOBAL);
-    hosts.extend(parse_hosts(hosts_str));
+    hosts.extend(parse_hosts(entry.hosts));
     if let Some(network) = cfg.get_mut("network").and_then(|v| v.as_table_mut()) {
         network.insert("allow_hosts".to_string(), toml::Value::Array(hosts));
     }
@@ -73,26 +57,10 @@ fn preset_config(name: &str) -> Option<String> {
 }
 
 pub fn list_presets() -> i32 {
-    let presets = [
-        (
-            "claude",
-            "Claude Code — Anthropic API, gate enabled, safe defaults",
-        ),
-        (
-            "opencode",
-            "OpenCode — Anthropic + OpenAI APIs, gate disabled",
-        ),
-        (
-            "aider",
-            "Aider — Anthropic + OpenAI + DeepSeek APIs, gate disabled",
-        ),
-        ("codex", "OpenAI Codex CLI — OpenAI API, gate disabled"),
-    ];
-
     eprintln!("Available presets:");
     eprintln!();
-    for (name, desc) in &presets {
-        eprintln!("  {name:<10} {desc}");
+    for p in PRESETS {
+        eprintln!("  {:<10} {}", p.name, p.description);
     }
     eprintln!();
     eprintln!("Usage: insilo init --preset <name>");
@@ -119,7 +87,8 @@ pub fn init(output: Option<PathBuf>, force: bool, preset: Option<&str>) -> i32 {
             }
             None => {
                 eprintln!("insilo: unknown preset \"{name}\"");
-                eprintln!("      available presets: claude, opencode, aider, codex");
+                let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
+                eprintln!("      available presets: {}", names.join(", "));
                 return 1;
             }
         },
@@ -260,10 +229,10 @@ mod tests {
 
     #[test]
     fn all_presets_produce_valid_config() {
-        for name in &["claude", "opencode", "aider", "codex"] {
-            let content = preset_config(name).unwrap();
+        for p in PRESETS {
+            let content = preset_config(p.name).unwrap();
             let _cfg: crate::config::Config = toml::from_str(&content)
-                .unwrap_or_else(|e| panic!("preset {name} is invalid TOML: {e}"));
+                .unwrap_or_else(|e| panic!("preset {} is invalid TOML: {e}", p.name));
         }
     }
 
@@ -293,14 +262,15 @@ mod tests {
     #[test]
     fn global_hosts_appear_in_all_presets() {
         let global = parse_hosts(HOSTS_GLOBAL);
-        for name in &["claude", "opencode", "aider", "codex"] {
-            let content = preset_config(name).unwrap();
+        for p in PRESETS {
+            let content = preset_config(p.name).unwrap();
             let cfg: crate::config::Config = toml::from_str(&content).unwrap();
             for host in &global {
                 let h = host.as_str().unwrap();
                 assert!(
                     cfg.network.allow_hosts.contains(&h.to_string()),
-                    "preset {name} missing global host {h}"
+                    "preset {} missing global host {h}",
+                    p.name
                 );
             }
         }

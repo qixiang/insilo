@@ -1,3 +1,4 @@
+# description: OpenCode — Anthropic + OpenAI APIs, gate disabled
 api.anthropic.com
 api.openai.com
 generativelanguage.googleapis.com

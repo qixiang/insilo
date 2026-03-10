@@ -1,3 +1,4 @@
+# description: Aider — Anthropic + OpenAI + DeepSeek APIs, gate disabled
 api.anthropic.com
 api.openai.com
 generativelanguage.googleapis.com

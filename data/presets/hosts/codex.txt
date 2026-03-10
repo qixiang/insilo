@@ -1,1 +1,2 @@
+# description: OpenAI Codex CLI — OpenAI API, gate disabled
 api.openai.com

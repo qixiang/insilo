@@ -1,3 +1,4 @@
+# description: Claude Code — Anthropic API, gate enabled, safe defaults
 api.anthropic.com
 statsig.anthropic.com
 sentry.io

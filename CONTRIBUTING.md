@@ -253,15 +253,16 @@ statsig.anthropic.com
 with only the fields that differ. Currently only `claude.toml` exists (to set
 `gate.enabled = true`). The overlay is deep-merged on top of `base.toml`.
 
-**Adding a new preset:**
+**Adding a new preset** — no Rust code changes required:
 
 1. Create `data/presets/hosts/<name>.txt` with the preset's allowed hosts
+   and a `# description: ...` line
 2. Optionally create `data/presets/<name>.toml` if it overrides base settings
-3. In `insilo/src/commands/init.rs`:
-   - Add a `HOSTS_<NAME>` constant with `include_str!`
-   - Add the preset to the `match` in `preset_config()`
-   - Add it to `list_presets()`
-4. Add an integration test in `insilo/tests/integration.rs`
+3. Rebuild — `build.rs` auto-discovers the new preset
+
+The build script scans `data/presets/hosts/*.txt` (excluding `global.txt`),
+extracts the `# description:` line, checks for a matching `<name>.toml`
+overlay, and generates the preset registry at compile time.
 
 ### Adding a CLI flag
 
