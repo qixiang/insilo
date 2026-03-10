@@ -47,13 +47,60 @@ pub fn gate(args: GateArgs) -> i32 {
 
 // ── gate connect ─────────────────────────────────────────────────────────────
 
+/// An active gate session discovered from a `.insilo-gate.<pid>.sock` ref file.
+struct GateSession {
+    pid: u32,
+    sock_path: String,
+}
+
+/// Discover active gate sessions in the workspace directory.
+///
+/// Reads `.insilo-gate.<pid>.sock` files, checks if the PID is still alive,
+/// and removes stale ref files.
+fn discover_sessions(workspace: &std::path::Path) -> Vec<GateSession> {
+    let pattern = workspace.join(".insilo-gate.*.sock").display().to_string();
+    let mut sessions = Vec::new();
+    for entry in glob::glob(&pattern).into_iter().flatten().flatten() {
+        // Extract PID from filename: .insilo-gate.<pid>.sock
+        let file_name = entry.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let pid: u32 = file_name
+            .strip_prefix(".insilo-gate.")
+            .and_then(|s| s.strip_suffix(".sock"))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if pid == 0 {
+            continue;
+        }
+
+        // Check if the process is still running.
+        let alive = std::path::Path::new(&format!("/proc/{pid}")).exists();
+        if !alive {
+            // Stale ref file — clean it up.
+            let _ = std::fs::remove_file(&entry);
+            continue;
+        }
+
+        let sock_path = match std::fs::read_to_string(&entry) {
+            Ok(p) => p.trim().to_string(),
+            Err(_) => continue,
+        };
+        if sock_path.is_empty() {
+            continue;
+        }
+
+        sessions.push(GateSession { pid, sock_path });
+    }
+    sessions
+}
+
 fn cmd_connect(workspace: PathBuf) -> i32 {
     let workspace_canon = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone());
-    let sock_ref_path = workspace_canon.join(".insilo-gate.sock");
 
-    if !sock_ref_path.exists() {
+    let sessions = discover_sessions(&workspace_canon);
+
+    if sessions.is_empty() {
         eprintln!(
             "insilo: no active gate session found in {}",
             workspace_canon.display()
@@ -62,18 +109,46 @@ fn cmd_connect(workspace: PathBuf) -> i32 {
         return 1;
     }
 
-    let sock_path = match std::fs::read_to_string(&sock_ref_path) {
-        Ok(p) => p.trim().to_string(),
-        Err(e) => {
-            eprintln!("insilo: cannot read socket ref file: {e}");
+    let session = if sessions.len() == 1 {
+        &sessions[0]
+    } else {
+        eprintln!("insilo: multiple active gate sessions found:");
+        for (i, s) in sessions.iter().enumerate() {
+            // Try to read /proc/<pid>/cmdline for a description.
+            let cmdline = std::fs::read_to_string(format!("/proc/{}/cmdline", s.pid))
+                .unwrap_or_default()
+                .replace('\0', " ")
+                .trim()
+                .to_string();
+            let desc = if cmdline.is_empty() {
+                format!("pid {}", s.pid)
+            } else {
+                // Show just the last component of the command for brevity.
+                let short: String = cmdline.chars().take(60).collect();
+                format!("pid {} — {}", s.pid, short)
+            };
+            eprintln!("  [{}] {desc}", i + 1);
+        }
+        eprintln!();
+        eprint!("select session [1-{}]: ", sessions.len());
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+
+        let mut input = String::new();
+        if std::io::stdin().read_line(&mut input).is_err() {
+            eprintln!("insilo: failed to read input");
             return 1;
         }
+        let choice: usize = match input.trim().parse::<usize>() {
+            Ok(n) if n >= 1 && n <= sessions.len() => n - 1,
+            _ => {
+                eprintln!("insilo: invalid selection");
+                return 1;
+            }
+        };
+        &sessions[choice]
     };
 
-    if sock_path.is_empty() {
-        eprintln!("insilo: socket ref file is empty");
-        return 1;
-    }
+    let sock_path = &session.sock_path;
 
     // Find insilo-gate binary.
     let gate_bin = match super::doctor::find_gate_binary() {
@@ -84,15 +159,19 @@ fn cmd_connect(workspace: PathBuf) -> i32 {
         }
     };
 
+    spawn_tui(&gate_bin, sock_path)
+}
+
+fn spawn_tui(gate_bin: &std::path::Path, sock_path: &str) -> i32 {
     // Try to open in a new terminal window; otherwise run inline.
     if let Some((term_bin, term_args)) = find_terminal() {
         let mut cmd = std::process::Command::new(&term_bin);
         for arg in &term_args {
             cmd.arg(arg);
         }
-        cmd.arg(&gate_bin)
+        cmd.arg(gate_bin)
             .arg("--tui-connect")
-            .arg(&sock_path);
+            .arg(sock_path);
         match cmd
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -115,9 +194,9 @@ fn cmd_connect(workspace: PathBuf) -> i32 {
 
     // Fallback: run inline.
     eprintln!("insilo: running gate TUI inline (connect to {sock_path})");
-    let status = std::process::Command::new(&gate_bin)
+    let status = std::process::Command::new(gate_bin)
         .arg("--tui-connect")
-        .arg(&sock_path)
+        .arg(sock_path)
         .status();
     match status {
         Ok(s) if s.success() => 0,

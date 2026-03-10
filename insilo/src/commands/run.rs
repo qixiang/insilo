@@ -154,9 +154,12 @@ impl McpJsonGuard {
         if let Ok(dir) = tempfile::tempdir() {
             let sock_path = dir.path().join("gate.sock");
 
-            // Write socket path to workspace so `insilo gate connect` can find it.
-            let sock_ref_path = workspace_canon.join(".insilo-gate.sock");
-            if let Err(e) = std::fs::write(&sock_ref_path, sock_path.display().to_string()) {
+            // Write socket path + metadata to workspace so `insilo gate connect`
+            // can find it.  Each instance gets its own ref file keyed by PID.
+            let pid = std::process::id();
+            let sock_ref_path = workspace_canon.join(format!(".insilo-gate.{pid}.sock"));
+            let ref_content = format!("{}\n", sock_path.display());
+            if let Err(e) = std::fs::write(&sock_ref_path, ref_content) {
                 warn!("gate: could not write socket ref file: {e}");
             } else {
                 sock_ref = Some(sock_ref_path);

@@ -2,18 +2,17 @@
 
 use crate::cli::CleanArgs;
 
-const RUNTIME_FILES: &[&str] = &[
-    "insilo-proxy.jsonl",
-    "insilo-gate.jsonl",
-    ".mcp.json",
-    ".insilo-gate.sock",
-];
+const RUNTIME_FILES: &[&str] = &["insilo-proxy.jsonl", "insilo-gate.jsonl", ".mcp.json"];
+
+/// Glob patterns for runtime files that include dynamic components (e.g. PID).
+const RUNTIME_GLOBS: &[&str] = &[".insilo-gate.*.sock"];
 
 pub fn clean(args: CleanArgs) -> i32 {
     let resolved = crate::config::resolve_workspace(&args.workspace);
     let ws = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
 
     let mut removed = 0usize;
+    // Fixed-name runtime files.
     for name in RUNTIME_FILES {
         let path = ws.join(name);
         if path.exists() {
@@ -26,6 +25,27 @@ pub fn clean(args: CleanArgs) -> i32 {
                     }
                     Err(e) => {
                         eprintln!("insilo: failed to remove {}: {e}", path.display());
+                        return 1;
+                    }
+                }
+            }
+            removed += 1;
+        }
+    }
+
+    // Glob-based runtime files (e.g. .insilo-gate.<pid>.sock).
+    for pattern in RUNTIME_GLOBS {
+        let full_pattern = ws.join(pattern).display().to_string();
+        for entry in glob::glob(&full_pattern).into_iter().flatten().flatten() {
+            if args.dry_run {
+                eprintln!("would remove: {}", entry.display());
+            } else {
+                match std::fs::remove_file(&entry) {
+                    Ok(()) => {
+                        eprintln!("removed: {}", entry.display());
+                    }
+                    Err(e) => {
+                        eprintln!("insilo: failed to remove {}: {e}", entry.display());
                         return 1;
                     }
                 }
