@@ -151,13 +151,22 @@ fn config_validate_json_with_errors() {
 
 #[test]
 fn config_diff_no_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Use an empty file as global config to isolate from the user's real one.
+    let empty_global = tmp.path().join("global.toml");
+    std::fs::write(&empty_global, "").unwrap();
     let output = Command::new(insilo_bin())
         .args(["config", "diff"])
+        .current_dir(tmp.path())
+        .env("INSILO_GLOBAL_CONFIG", &empty_global)
         .output()
         .expect("failed to run insilo");
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("no differences"));
+    assert!(
+        stderr.contains("no differences"),
+        "expected 'no differences', got: {stderr}"
+    );
 }
 
 // ── insilo config explain ─────────────────────────────────────────────────────
@@ -1123,6 +1132,11 @@ fn run_dry_run_shows_config_warnings() {
             "echo",
         ])
         .env("INSILO_LOG", "warn")
+        .env("INSILO_GLOBAL_CONFIG", {
+            let g = tmp.path().join("global.toml");
+            std::fs::write(&g, "").unwrap();
+            g
+        })
         .output()
         .expect("failed to run insilo");
     assert!(output.status.success());
