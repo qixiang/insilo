@@ -219,10 +219,19 @@ pub fn matches_any_host(host: &str, list: &[String]) -> bool {
     let lower = host.to_ascii_lowercase();
     list.iter().any(|entry| {
         let entry = entry.to_ascii_lowercase();
-        lower == entry
-            || (lower.len() > entry.len()
-                && lower.ends_with(entry.as_str())
-                && lower.as_bytes()[lower.len() - entry.len() - 1] == b'.')
+        if let Some(suffix) = entry.strip_prefix("*.") {
+            // Wildcard: *.example.com matches foo.example.com,
+            // a-b.example.com, and example.com itself.
+            lower == suffix
+                || (lower.len() > suffix.len()
+                    && lower.ends_with(suffix)
+                    && lower.as_bytes()[lower.len() - suffix.len() - 1] == b'.')
+        } else {
+            lower == entry
+                || (lower.len() > entry.len()
+                    && lower.ends_with(entry.as_str())
+                    && lower.as_bytes()[lower.len() - entry.len() - 1] == b'.')
+        }
     })
 }
 
@@ -658,6 +667,41 @@ mod tests {
         assert!(matches_any_host(
             "a.b.c.example.com",
             &host_list(&["example.com"])
+        ));
+    }
+
+    #[test]
+    fn wildcard_matches_hyphenated_prefix() {
+        // *.googleapis.com should match us-east5-aiplatform.googleapis.com
+        assert!(matches_any_host(
+            "us-east5-aiplatform.googleapis.com",
+            &host_list(&["*.googleapis.com"])
+        ));
+    }
+
+    #[test]
+    fn wildcard_matches_bare_domain() {
+        // *.example.com should also match example.com itself
+        assert!(matches_any_host(
+            "googleapis.com",
+            &host_list(&["*.googleapis.com"])
+        ));
+    }
+
+    #[test]
+    fn wildcard_no_partial_match() {
+        // *.example.com should NOT match notexample.com
+        assert!(!matches_any_host(
+            "notexample.com",
+            &host_list(&["*.example.com"])
+        ));
+    }
+
+    #[test]
+    fn wildcard_deep_subdomain() {
+        assert!(matches_any_host(
+            "a.b.c.googleapis.com",
+            &host_list(&["*.googleapis.com"])
         ));
     }
 }
