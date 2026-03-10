@@ -1585,7 +1585,7 @@ fn reload_config(handle: &ReloadHandle, config_path: Option<&std::path::Path>) {
     let cfg = match crate::config::Config::load(path_buf.as_ref()) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("insilo: SIGUSR1 reload failed: {e}");
+            warn!("config reload failed: {e}");
             return;
         }
     };
@@ -1611,9 +1611,10 @@ fn reload_config(handle: &ReloadHandle, config_path: Option<&std::path::Path>) {
     let new_vault = SecretVault::from_config(&cfg.secrets);
     handle.swap_vault(new_vault);
 
-    eprintln!("insilo: config reloaded (SIGUSR1) — {} Zone 1 hosts, {} secrets",
-        cfg.network.allow_hosts.len(),
-        cfg.secrets.len(),
+    info!(
+        zone1_hosts = cfg.network.allow_hosts.len(),
+        secrets = cfg.secrets.len(),
+        "config reloaded (SIGUSR1)",
     );
 }
 

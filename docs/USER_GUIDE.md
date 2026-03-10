@@ -274,18 +274,19 @@ kill -USR1 $(pgrep -f 'insilo run')
 > propagates to child processes, which corrupts TUI applications like Claude
 > Code. SIGUSR1 is a user-defined signal that only affects the insilo parent.
 
-insilo prints a confirmation to stderr:
+Reload confirmation is logged via tracing (no output goes to stderr, so it
+won't corrupt the agent's TUI). To see it, enable logging:
 
-```
-insilo: config reloaded (SIGUSR1) — 5 Zone 1 hosts, 2 secrets
+```bash
+INSILO_LOG=info insilo run --pid-file /tmp/insilo.pid -- claude
+
+# In another terminal
+kill -USR1 $(cat /tmp/insilo.pid)
+# Log shows: INFO config reloaded (SIGUSR1) zone1_hosts=5 secrets=2
 ```
 
 If the config file has errors, the reload is skipped and the previous config
-stays active:
-
-```
-insilo: SIGUSR1 reload failed: TOML parse error at line 12 ...
-```
+stays active (visible at `INSILO_LOG=warn` or higher).
 
 **What reloads:**
 
