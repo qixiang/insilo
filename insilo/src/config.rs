@@ -453,15 +453,28 @@ impl Config {
             merge_toml_tables(&mut base, pv);
         }
 
-        let cfg: Config = base
+        let mut cfg: Config = base
             .try_into()
             .map_err(|e| anyhow::anyhow!("invalid merged config: {e}"))?;
+        cfg.expand_tildes();
         Ok((cfg, project_source, global_path))
     }
 
     /// Parse the built-in default config (always succeeds).
     pub fn default_config() -> Self {
         toml::from_str(DEFAULT_CONFIG).expect("built-in config.toml is invalid")
+    }
+
+    /// Expand leading `~` in all path fields (`workspace`, `read_only_paths`,
+    /// `rw_paths`) to the user's home directory.
+    fn expand_tildes(&mut self) {
+        self.sandbox.workspace = expand_tilde(&self.sandbox.workspace);
+        for p in &mut self.sandbox.read_only_paths {
+            *p = expand_tilde(p);
+        }
+        for p in &mut self.sandbox.rw_paths {
+            *p = expand_tilde(p);
+        }
     }
 
     /// Return the config serialised back to TOML.
@@ -474,6 +487,24 @@ impl Default for Config {
     fn default() -> Self {
         Self::default_config()
     }
+}
+
+/// Expand a leading `~` or `~/` in a path to the user's home directory.
+///
+/// Returns the path unchanged if it doesn't start with `~` or if `$HOME`
+/// is not set.
+fn expand_tilde(p: &std::path::Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if s == "~" {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = s.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    p.to_path_buf()
 }
 
 #[cfg(test)]
@@ -960,5 +991,71 @@ mod tests {
         );
         assert_eq!(source, ConfigSource::Explicit(project_cfg));
         assert_eq!(global_path, Some(global_cfg));
+    }
+
+    #[test]
+    fn expand_tilde_home() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+        let orig = std::env::var("HOME").ok();
+        std::env::set_var("HOME", "/home/testuser");
+
+        assert_eq!(
+            expand_tilde(std::path::Path::new("~/.config/gcloud")),
+            PathBuf::from("/home/testuser/.config/gcloud")
+        );
+        assert_eq!(
+            expand_tilde(std::path::Path::new("~/docs")),
+            PathBuf::from("/home/testuser/docs")
+        );
+        assert_eq!(
+            expand_tilde(std::path::Path::new("~")),
+            PathBuf::from("/home/testuser")
+        );
+
+        match orig {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
+    }
+
+    #[test]
+    fn expand_tilde_no_tilde_unchanged() {
+        assert_eq!(
+            expand_tilde(std::path::Path::new("/opt/docs")),
+            PathBuf::from("/opt/docs")
+        );
+        assert_eq!(
+            expand_tilde(std::path::Path::new("relative/path")),
+            PathBuf::from("relative/path")
+        );
+    }
+
+    #[test]
+    fn expand_tildes_in_config() {
+        let _lock = ENV_MUTEX.lock().unwrap();
+        let orig = std::env::var("HOME").ok();
+        std::env::set_var("HOME", "/home/testuser");
+
+        let toml_str = concat!(
+            "[sandbox]\n",
+            "workspace = \".\"\n",
+            "read_only_paths = [\"~/.config/gcloud\"]\n",
+            "rw_paths = [\"~/output\"]\n",
+        );
+        let mut cfg: Config = toml::from_str(toml_str).unwrap();
+        cfg.expand_tildes();
+        assert_eq!(
+            cfg.sandbox.read_only_paths,
+            vec![PathBuf::from("/home/testuser/.config/gcloud")]
+        );
+        assert_eq!(
+            cfg.sandbox.rw_paths,
+            vec![PathBuf::from("/home/testuser/output")]
+        );
+
+        match orig {
+            Some(v) => std::env::set_var("HOME", v),
+            None => std::env::remove_var("HOME"),
+        }
     }
 }
