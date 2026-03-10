@@ -1,0 +1,18 @@
+[sandbox]
+workspace = "."
+
+[network]
+zone2_enabled = true
+
+[gate]
+enabled = false
+
+[security]
+seccomp = true
+network_namespace = false
+drop_capabilities = [
+    "CAP_NET_RAW",
+    "CAP_SYS_PTRACE",
+    "CAP_SYS_ADMIN",
+    "CAP_MKNOD",
+]

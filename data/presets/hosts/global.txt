@@ -1,0 +1,2 @@
+# Hosts shared across all presets (Zone 1: full access + secret injection).
+# One hostname per line. Empty lines and lines starting with # are ignored.

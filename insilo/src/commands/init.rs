@@ -4,172 +4,73 @@ use std::path::PathBuf;
 
 const DEFAULT_CONFIG: &str = include_str!("../../../data/config.toml");
 
-/// Return a preset config for a known agent, or `None` if the name is unknown.
-fn preset_config(name: &str) -> Option<&'static str> {
-    match name {
-        "claude" => Some(PRESET_CLAUDE),
-        "opencode" => Some(PRESET_OPENCODE),
-        "aider" => Some(PRESET_AIDER),
-        "codex" => Some(PRESET_CODEX),
-        _ => None,
+// Shared base config (sandbox, network, gate, security defaults).
+const PRESET_BASE: &str = include_str!("../../../data/presets/base.toml");
+
+// Per-preset TOML overlays (only for presets that override base scalars).
+const OVERLAY_CLAUDE: &str = include_str!("../../../data/presets/claude.toml");
+
+// Host lists: one hostname per line, # comments and blank lines ignored.
+const HOSTS_GLOBAL: &str = include_str!("../../../data/presets/hosts/global.txt");
+const HOSTS_CLAUDE: &str = include_str!("../../../data/presets/hosts/claude.txt");
+const HOSTS_OPENCODE: &str = include_str!("../../../data/presets/hosts/opencode.txt");
+const HOSTS_AIDER: &str = include_str!("../../../data/presets/hosts/aider.txt");
+const HOSTS_CODEX: &str = include_str!("../../../data/presets/hosts/codex.txt");
+
+/// Deep-merge `overlay` into `base`. Nested tables are merged recursively;
+/// scalars and arrays are overridden by the overlay.
+fn merge_toml(base: &mut toml::Value, overlay: toml::Value) {
+    if let (toml::Value::Table(base_tbl), toml::Value::Table(overlay_tbl)) = (base, overlay) {
+        for (key, overlay_val) in overlay_tbl {
+            match base_tbl.get_mut(&key) {
+                Some(base_val) if base_val.is_table() && overlay_val.is_table() => {
+                    merge_toml(base_val, overlay_val);
+                }
+                _ => {
+                    base_tbl.insert(key, overlay_val);
+                }
+            }
+        }
     }
 }
 
-const PRESET_CLAUDE: &str = r#"# insilo preset: claude
-# Tailored for Claude Code (claude-code CLI)
+/// Parse a host-list file: one hostname per line, skip blanks and `#` comments.
+fn parse_hosts(s: &str) -> Vec<toml::Value> {
+    s.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| toml::Value::String(l.to_string()))
+        .collect()
+}
 
-[sandbox]
-workspace = "."
-# name = "claude-project"
-# timeout = "2h"
-# Claude Code needs read-write access to its config directory.
-# Uncomment and adjust the path below:
-# rw_paths = ["/home/<user>/.claude"]
+/// Return a merged preset config (base + overlay + hosts) for a known agent.
+fn preset_config(name: &str) -> Option<String> {
+    let (hosts_str, overlay_str) = match name {
+        "claude" => (HOSTS_CLAUDE, Some(OVERLAY_CLAUDE)),
+        "opencode" => (HOSTS_OPENCODE, None),
+        "aider" => (HOSTS_AIDER, None),
+        "codex" => (HOSTS_CODEX, None),
+        _ => return None,
+    };
 
-[network]
-zone2_enabled = true
-allow_hosts = [
-    "api.anthropic.com",
-    "statsig.anthropic.com",
-    "sentry.io",
-]
-# zone2_allow_domains = ["docs.python.org", "pypi.org", "npmjs.com"]
+    let mut cfg: toml::Value = PRESET_BASE.parse().expect("invalid base.toml");
+    if let Some(ov) = overlay_str {
+        let overlay: toml::Value = ov.parse().expect("invalid preset toml");
+        merge_toml(&mut cfg, overlay);
+    }
 
-[secrets]
-# ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
+    // Combine global + preset-specific hosts into allow_hosts.
+    let mut hosts = parse_hosts(HOSTS_GLOBAL);
+    hosts.extend(parse_hosts(hosts_str));
+    if let Some(network) = cfg.get_mut("network").and_then(|v| v.as_table_mut()) {
+        network.insert("allow_hosts".to_string(), toml::Value::Array(hosts));
+    }
 
-[gate]
-enabled = true
-# Auto-approve safe read operations
-# [[gate.auto_approve]]
-# action = "Read"
-# [[gate.auto_approve]]
-# action = "Grep"
-# [[gate.auto_approve]]
-# action = "Glob"
-
-[security]
-seccomp = true
-network_namespace = false
-# vm = true             # run inside KVM microVM (requires --features vm)
-# vm_vcpus = 2
-# vm_ram_mib = 512
-drop_capabilities = [
-    "CAP_NET_RAW",
-    "CAP_SYS_PTRACE",
-    "CAP_SYS_ADMIN",
-    "CAP_MKNOD",
-]
-"#;
-
-const PRESET_OPENCODE: &str = r#"# insilo preset: opencode
-# Tailored for OpenCode (https://github.com/opencode-ai/opencode)
-
-[sandbox]
-workspace = "."
-# name = "opencode-project"
-# timeout = "2h"
-
-[network]
-zone2_enabled = true
-allow_hosts = [
-    "api.anthropic.com",
-    "api.openai.com",
-    "generativelanguage.googleapis.com",
-]
-
-[secrets]
-# ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
-# OPENAI_API_KEY = "$OPENAI_API_KEY"
-
-[gate]
-enabled = false
-
-[security]
-seccomp = true
-network_namespace = false
-# vm = true             # run inside KVM microVM (requires --features vm)
-# vm_vcpus = 2
-# vm_ram_mib = 512
-drop_capabilities = [
-    "CAP_NET_RAW",
-    "CAP_SYS_PTRACE",
-    "CAP_SYS_ADMIN",
-    "CAP_MKNOD",
-]
-"#;
-
-const PRESET_AIDER: &str = r#"# insilo preset: aider
-# Tailored for Aider (https://aider.chat)
-
-[sandbox]
-workspace = "."
-# name = "aider-project"
-# timeout = "2h"
-
-[network]
-zone2_enabled = true
-allow_hosts = [
-    "api.anthropic.com",
-    "api.openai.com",
-    "generativelanguage.googleapis.com",
-    "api.deepseek.com",
-]
-
-[secrets]
-# ANTHROPIC_API_KEY = "$ANTHROPIC_API_KEY"
-# OPENAI_API_KEY = "$OPENAI_API_KEY"
-
-[gate]
-enabled = false
-
-[security]
-seccomp = true
-network_namespace = false
-# vm = true             # run inside KVM microVM (requires --features vm)
-# vm_vcpus = 2
-# vm_ram_mib = 512
-drop_capabilities = [
-    "CAP_NET_RAW",
-    "CAP_SYS_PTRACE",
-    "CAP_SYS_ADMIN",
-    "CAP_MKNOD",
-]
-"#;
-
-const PRESET_CODEX: &str = r#"# insilo preset: codex
-# Tailored for OpenAI Codex CLI (https://github.com/openai/codex)
-
-[sandbox]
-workspace = "."
-# name = "codex-project"
-# timeout = "2h"
-
-[network]
-zone2_enabled = true
-allow_hosts = [
-    "api.openai.com",
-]
-
-[secrets]
-# OPENAI_API_KEY = "$OPENAI_API_KEY"
-
-[gate]
-enabled = false
-
-[security]
-seccomp = true
-network_namespace = false
-# vm = true             # run inside KVM microVM (requires --features vm)
-# vm_vcpus = 2
-# vm_ram_mib = 512
-drop_capabilities = [
-    "CAP_NET_RAW",
-    "CAP_SYS_PTRACE",
-    "CAP_SYS_ADMIN",
-    "CAP_MKNOD",
-]
-"#;
+    Some(format!(
+        "# insilo preset: {name}\n\n{}",
+        toml::to_string_pretty(&cfg).expect("serialize failed")
+    ))
+}
 
 pub fn list_presets() -> i32 {
     let presets = [
@@ -209,9 +110,13 @@ pub fn init(output: Option<PathBuf>, force: bool, preset: Option<&str>) -> i32 {
         return 1;
     }
 
+    let owned;
     let content = match preset {
         Some(name) => match preset_config(name) {
-            Some(cfg) => cfg,
+            Some(cfg) => {
+                owned = cfg;
+                owned.as_str()
+            }
             None => {
                 eprintln!("insilo: unknown preset \"{name}\"");
                 eprintln!("      available presets: claude, opencode, aider, codex");
@@ -357,7 +262,7 @@ mod tests {
     fn all_presets_produce_valid_config() {
         for name in &["claude", "opencode", "aider", "codex"] {
             let content = preset_config(name).unwrap();
-            let _cfg: crate::config::Config = toml::from_str(content)
+            let _cfg: crate::config::Config = toml::from_str(&content)
                 .unwrap_or_else(|e| panic!("preset {name} is invalid TOML: {e}"));
         }
     }
@@ -365,5 +270,39 @@ mod tests {
     #[test]
     fn list_presets_returns_zero() {
         assert_eq!(list_presets(), 0);
+    }
+
+    #[test]
+    fn merge_toml_overlay_overrides_scalars() {
+        let mut base: toml::Value = "[gate]\nenabled = false\n".parse().unwrap();
+        let overlay: toml::Value = "[gate]\nenabled = true\n".parse().unwrap();
+        merge_toml(&mut base, overlay);
+        assert!(base["gate"]["enabled"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn parse_hosts_skips_blanks_and_comments() {
+        let input = "# comment\n\nfoo.com\n  bar.com  \n# another\nbaz.com\n";
+        let hosts: Vec<String> = parse_hosts(input)
+            .into_iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(hosts, vec!["foo.com", "bar.com", "baz.com"]);
+    }
+
+    #[test]
+    fn global_hosts_appear_in_all_presets() {
+        let global = parse_hosts(HOSTS_GLOBAL);
+        for name in &["claude", "opencode", "aider", "codex"] {
+            let content = preset_config(name).unwrap();
+            let cfg: crate::config::Config = toml::from_str(&content).unwrap();
+            for host in &global {
+                let h = host.as_str().unwrap();
+                assert!(
+                    cfg.network.allow_hosts.contains(&h.to_string()),
+                    "preset {name} missing global host {h}"
+                );
+            }
+        }
     }
 }

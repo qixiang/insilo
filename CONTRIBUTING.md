@@ -45,7 +45,17 @@ insilo is a Cargo workspace with four crates:
 ```
 insilo/
 ├── Cargo.toml               workspace root
-├── data/config.toml          default config (embedded at compile time)
+├── data/
+│   ├── config.toml           default config (embedded at compile time)
+│   └── presets/              preset data files (embedded at compile time)
+│       ├── base.toml         shared defaults (sandbox, network, gate, security)
+│       ├── claude.toml       claude-only overrides (gate.enabled = true)
+│       └── hosts/            Zone 1 host lists, one hostname per line
+│           ├── global.txt    hosts shared across ALL presets
+│           ├── claude.txt    claude-specific hosts
+│           ├── opencode.txt  opencode-specific hosts
+│           ├── aider.txt     aider-specific hosts
+│           └── codex.txt     codex-specific hosts
 │
 ├── insilo/                     binary crate -- CLI entry point
 │   └── src/
@@ -218,6 +228,40 @@ CI enforces both checks. A PR that fails either will not merge.
 
 1. Add the check in `insilo/src/commands/config.rs` inside `collect_issues()`
 2. Add a test in the same file's `#[cfg(test)]` module
+
+### Maintaining presets
+
+Preset configs are assembled at compile time from data files under `data/presets/`.
+No Rust code changes are needed for common updates.
+
+**Adding a host to all presets** — edit `data/presets/hosts/global.txt`:
+
+```
+sentry.io
+```
+
+**Adding a host to one preset** — edit the preset's host file (e.g. `data/presets/hosts/claude.txt`):
+
+```
+api.anthropic.com
+statsig.anthropic.com
+```
+
+**Changing shared defaults** (sandbox, security, gate) — edit `data/presets/base.toml`.
+
+**Overriding a base setting for one preset** — create or edit `data/presets/<name>.toml`
+with only the fields that differ. Currently only `claude.toml` exists (to set
+`gate.enabled = true`). The overlay is deep-merged on top of `base.toml`.
+
+**Adding a new preset:**
+
+1. Create `data/presets/hosts/<name>.txt` with the preset's allowed hosts
+2. Optionally create `data/presets/<name>.toml` if it overrides base settings
+3. In `insilo/src/commands/init.rs`:
+   - Add a `HOSTS_<NAME>` constant with `include_str!`
+   - Add the preset to the `match` in `preset_config()`
+   - Add it to `list_presets()`
+4. Add an integration test in `insilo/tests/integration.rs`
 
 ### Adding a CLI flag
 
