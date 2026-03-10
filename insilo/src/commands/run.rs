@@ -1524,17 +1524,20 @@ async fn run_parent_async(
         DnsFilter::new(reload_handle.classifier_handle()),
     );
 
-    // ── SIGHUP: hot-reload config ────────────────────────────────────────────
+    // ── SIGUSR1: hot-reload config ───────────────────────────────────────────
+    // We use SIGUSR1 instead of SIGHUP because SIGHUP propagates to the child
+    // process group and corrupts TUI applications (e.g. Claude Code interprets
+    // SIGHUP as "terminal disconnected").
     {
         let handle = reload_handle.clone();
         let cfg_path = config_path.clone();
         tokio::spawn(async move {
             let mut sig = match tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::hangup(),
+                tokio::signal::unix::SignalKind::user_defined1(),
             ) {
                 Ok(s) => s,
                 Err(e) => {
-                    warn!("cannot register SIGHUP handler: {e}");
+                    warn!("cannot register SIGUSR1 handler: {e}");
                     return;
                 }
             };
@@ -1582,7 +1585,7 @@ fn reload_config(handle: &ReloadHandle, config_path: Option<&std::path::Path>) {
     let cfg = match crate::config::Config::load(path_buf.as_ref()) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("insilo: SIGHUP reload failed: {e}");
+            eprintln!("insilo: SIGUSR1 reload failed: {e}");
             return;
         }
     };
@@ -1608,7 +1611,7 @@ fn reload_config(handle: &ReloadHandle, config_path: Option<&std::path::Path>) {
     let new_vault = SecretVault::from_config(&cfg.secrets);
     handle.swap_vault(new_vault);
 
-    eprintln!("insilo: config reloaded (SIGHUP) — {} Zone 1 hosts, {} secrets",
+    eprintln!("insilo: config reloaded (SIGUSR1) — {} Zone 1 hosts, {} secrets",
         cfg.network.allow_hosts.len(),
         cfg.secrets.len(),
     );

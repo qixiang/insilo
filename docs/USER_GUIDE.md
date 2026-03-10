@@ -254,33 +254,37 @@ Use `seccomp_allow` and `seccomp_deny` to customise without rebuilding:
 - In **allowlist** mode: `seccomp_allow` adds syscalls to the allow list;
   `seccomp_deny` removes syscalls from the allow list.
 
-### Hot config reload (SIGHUP)
+### Hot config reload (SIGUSR1)
 
 You can update the proxy's network zones, path rules, blocked hosts, and
 secrets **without restarting** the sandboxed agent. Edit your config file, then
-send `SIGHUP` to the insilo process:
+send `SIGUSR1` to the insilo process:
 
 ```bash
 # Edit the config while the agent is running
 vim insilo.toml                          # or ~/.config/insilo/config.toml
 
 # Reload — the agent keeps running
-kill -HUP $(cat /path/to/pidfile)
+kill -USR1 $(cat /path/to/pidfile)
 # or find the PID manually
-kill -HUP $(pgrep -f 'insilo run')
+kill -USR1 $(pgrep -f 'insilo run')
 ```
+
+> **Why SIGUSR1 instead of SIGHUP?** SIGHUP means "terminal hangup" and
+> propagates to child processes, which corrupts TUI applications like Claude
+> Code. SIGUSR1 is a user-defined signal that only affects the insilo parent.
 
 insilo prints a confirmation to stderr:
 
 ```
-insilo: config reloaded (SIGHUP) — 5 Zone 1 hosts, 2 secrets
+insilo: config reloaded (SIGUSR1) — 5 Zone 1 hosts, 2 secrets
 ```
 
 If the config file has errors, the reload is skipped and the previous config
 stays active:
 
 ```
-insilo: SIGHUP reload failed: TOML parse error at line 12 ...
+insilo: SIGUSR1 reload failed: TOML parse error at line 12 ...
 ```
 
 **What reloads:**
@@ -303,7 +307,7 @@ insilo: SIGHUP reload failed: TOML parse error at line 12 ...
 insilo run --pid-file /tmp/insilo.pid -- claude
 
 # In another terminal
-kill -HUP $(cat /tmp/insilo.pid)
+kill -USR1 $(cat /tmp/insilo.pid)
 ```
 
 **Typical workflow:** You're running an agent and an API call fails because a
@@ -311,7 +315,7 @@ host isn't in `allow_hosts`. Instead of killing the agent and restarting:
 
 1. Check the proxy log: `insilo proxy log --blocked`
 2. Add the missing host to `insilo.toml`
-3. `kill -HUP $(pgrep -f 'insilo run')`
+3. `kill -USR1 $(pgrep -f 'insilo run')`
 4. Retry the operation in the agent — it works immediately
 
 ### Validating your config
