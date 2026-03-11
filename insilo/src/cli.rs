@@ -864,7 +864,14 @@ mod tests {
 
     #[test]
     fn parse_run_pid_file() {
-        let cli = Cli::parse_from(["insilo", "run", "--pid-file", "/tmp/insilo.pid", "--", "echo"]);
+        let cli = Cli::parse_from([
+            "insilo",
+            "run",
+            "--pid-file",
+            "/tmp/insilo.pid",
+            "--",
+            "echo",
+        ]);
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.pid_file.unwrap().to_str().unwrap(), "/tmp/insilo.pid");
@@ -968,7 +975,13 @@ mod tests {
 
     #[test]
     fn parse_config_validate_with_file() {
-        let cli = Cli::parse_from(["insilo", "config", "validate", "--config", "/tmp/insilo.toml"]);
+        let cli = Cli::parse_from([
+            "insilo",
+            "config",
+            "validate",
+            "--config",
+            "/tmp/insilo.toml",
+        ]);
         match cli.command {
             Command::Config(a) => match a.subcommand {
                 ConfigSubcommand::Validate { config, json } => {
@@ -1736,7 +1749,14 @@ mod tests {
 
     #[test]
     fn parse_run_zone2_max_requests() {
-        let cli = Cli::parse_from(["insilo", "run", "--zone2-max-requests", "100", "--", "claude"]);
+        let cli = Cli::parse_from([
+            "insilo",
+            "run",
+            "--zone2-max-requests",
+            "100",
+            "--",
+            "claude",
+        ]);
         match cli.command {
             Command::Run(args) => {
                 assert_eq!(args.zone2_max_requests, Some(100));

@@ -461,19 +461,21 @@ pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
                 deny_rules,
                 SeccompAction::Allow,                     // unmatched: allow
                 SeccompAction::Errno(libc::EPERM as u32), // matched: block
-                std::env::consts::ARCH.try_into().map_err(|_| {
-                    SandboxError::Seccomp("unsupported architecture".to_string())
-                })?,
+                std::env::consts::ARCH
+                    .try_into()
+                    .map_err(|_| SandboxError::Seccomp("unsupported architecture".to_string()))?,
             )
             .map_err(|e| SandboxError::Seccomp(e.to_string()))?;
 
             let prog: BpfProgram = filter
                 .try_into()
                 .map_err(|e: seccompiler::BackendError| SandboxError::Seccomp(e.to_string()))?;
-            seccompiler::apply_filter(&prog)
-                .map_err(|e| SandboxError::Seccomp(e.to_string()))?;
+            seccompiler::apply_filter(&prog).map_err(|e| SandboxError::Seccomp(e.to_string()))?;
 
-            debug!("seccomp: denylist applied ({} syscalls blocked)", denied.len());
+            debug!(
+                "seccomp: denylist applied ({} syscalls blocked)",
+                denied.len()
+            );
         }
         SeccompProfile::Allowlist => {
             // Start with built-in allowlist, add user extras, remove user denies.
@@ -493,20 +495,22 @@ pub fn apply(cfg: &SeccompConfig) -> Result<(), SandboxError> {
             let filter = SeccompFilter::new(
                 allow_rules,
                 SeccompAction::Errno(libc::EPERM as u32), // unmatched: block
-                SeccompAction::Allow,                      // matched: allow
-                std::env::consts::ARCH.try_into().map_err(|_| {
-                    SandboxError::Seccomp("unsupported architecture".to_string())
-                })?,
+                SeccompAction::Allow,                     // matched: allow
+                std::env::consts::ARCH
+                    .try_into()
+                    .map_err(|_| SandboxError::Seccomp("unsupported architecture".to_string()))?,
             )
             .map_err(|e| SandboxError::Seccomp(e.to_string()))?;
 
             let prog: BpfProgram = filter
                 .try_into()
                 .map_err(|e: seccompiler::BackendError| SandboxError::Seccomp(e.to_string()))?;
-            seccompiler::apply_filter(&prog)
-                .map_err(|e| SandboxError::Seccomp(e.to_string()))?;
+            seccompiler::apply_filter(&prog).map_err(|e| SandboxError::Seccomp(e.to_string()))?;
 
-            debug!("seccomp: allowlist applied ({} syscalls allowed)", allowed.len());
+            debug!(
+                "seccomp: allowlist applied ({} syscalls allowed)",
+                allowed.len()
+            );
         }
         SeccompProfile::None => unreachable!(),
     }
@@ -602,7 +606,8 @@ mod tests {
                 }
                 let result = unsafe {
                     libc::ptrace(
-                        libc::PTRACE_TRACEME, 0,
+                        libc::PTRACE_TRACEME,
+                        0,
                         std::ptr::null_mut::<libc::c_void>(),
                         std::ptr::null_mut::<libc::c_void>(),
                     )
@@ -636,7 +641,8 @@ mod tests {
                 }
                 let result = unsafe {
                     libc::ptrace(
-                        libc::PTRACE_TRACEME, 0,
+                        libc::PTRACE_TRACEME,
+                        0,
                         std::ptr::null_mut::<libc::c_void>(),
                         std::ptr::null_mut::<libc::c_void>(),
                     )
@@ -672,7 +678,8 @@ mod tests {
                 // ptrace should now be allowed (removed from denylist)
                 let result = unsafe {
                     libc::ptrace(
-                        libc::PTRACE_TRACEME, 0,
+                        libc::PTRACE_TRACEME,
+                        0,
                         std::ptr::null_mut::<libc::c_void>(),
                         std::ptr::null_mut::<libc::c_void>(),
                     )

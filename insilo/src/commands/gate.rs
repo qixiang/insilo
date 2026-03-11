@@ -84,9 +84,7 @@ fn spawn_tui(gate_bin: &std::path::Path, sock_path: &str) -> i32 {
         for arg in &term_args {
             cmd.arg(arg);
         }
-        cmd.arg(gate_bin)
-            .arg("--tui-connect")
-            .arg(sock_path);
+        cmd.arg(gate_bin).arg("--tui-connect").arg(sock_path);
         match cmd
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -94,10 +92,7 @@ fn spawn_tui(gate_bin: &std::path::Path, sock_path: &str) -> i32 {
             .spawn()
         {
             Ok(child) => {
-                eprintln!(
-                    "insilo: gate TUI opened in {term_bin} (pid {})",
-                    child.id()
-                );
+                eprintln!("insilo: gate TUI opened in {term_bin} (pid {})", child.id());
                 return 0;
             }
             Err(e) => {
@@ -384,7 +379,12 @@ pub(super) fn parse_since_threshold(s: &str) -> Option<u64> {
 
 // ── gate stats ────────────────────────────────────────────────────────────────
 
-fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool, session: Option<u32>) -> i32 {
+fn cmd_stats(
+    workspace: PathBuf,
+    since_threshold: Option<u64>,
+    json: bool,
+    session: Option<u32>,
+) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
@@ -840,7 +840,8 @@ mod tests {
             r#"{"decision":"approved","action":"bash"}"#,
             None,
             None,
-            None, None
+            None,
+            None
         ));
     }
 
@@ -862,9 +863,27 @@ mod tests {
     #[test]
     fn passes_filter_both() {
         let line = r#"{"decision":"approved","action":"bash"}"#;
-        assert!(passes_filter(line, Some("approved"), Some("bash"), None, None));
-        assert!(!passes_filter(line, Some("denied"), Some("bash"), None, None));
-        assert!(!passes_filter(line, Some("approved"), Some("http"), None, None));
+        assert!(passes_filter(
+            line,
+            Some("approved"),
+            Some("bash"),
+            None,
+            None
+        ));
+        assert!(!passes_filter(
+            line,
+            Some("denied"),
+            Some("bash"),
+            None,
+            None
+        ));
+        assert!(!passes_filter(
+            line,
+            Some("approved"),
+            Some("http"),
+            None,
+            None
+        ));
     }
 
     #[test]
@@ -1233,7 +1252,10 @@ mod tests {
             ),
         ).unwrap();
         // With a threshold that excludes the old entry, stats should still succeed.
-        assert_eq!(cmd_stats(tmp.path().to_path_buf(), Some(5000), false, None), 0);
+        assert_eq!(
+            cmd_stats(tmp.path().to_path_buf(), Some(5000), false, None),
+            0
+        );
     }
 
     #[test]

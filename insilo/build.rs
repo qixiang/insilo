@@ -55,7 +55,10 @@ fn generate_presets() {
         // Extract description from `# description: ...` line.
         let description = hosts_content
             .lines()
-            .find_map(|l| l.strip_prefix("# description:").map(|d| d.trim().to_string()))
+            .find_map(|l| {
+                l.strip_prefix("# description:")
+                    .map(|d| d.trim().to_string())
+            })
             .unwrap_or_else(|| name.clone());
 
         // Check if a TOML overlay exists for this preset.
@@ -88,10 +91,7 @@ fn generate_presets() {
     let out_path = Path::new(&out_dir).join("presets_generated.rs");
     let mut code = String::new();
 
-    code.push_str(&format!(
-        "const PRESET_BASE: &str = {:?};\n",
-        base_config
-    ));
+    code.push_str(&format!("const PRESET_BASE: &str = {:?};\n", base_config));
     code.push_str(&format!(
         "const HOSTS_GLOBAL: &str = {:?};\n\n",
         global_hosts
@@ -104,9 +104,7 @@ fn generate_presets() {
     code.push_str("    hosts: &'static str,\n");
     code.push_str("    overlay: Option<&'static str>,\n");
     code.push_str("}\n\n");
-    code.push_str(&format!(
-        "const PRESETS: &[PresetEntry] = &[\n"
-    ));
+    code.push_str("const PRESETS: &[PresetEntry] = &[\n");
     for p in &presets {
         let overlay_expr = match &p.overlay {
             Some(ov) => format!("Some({:?})", ov),

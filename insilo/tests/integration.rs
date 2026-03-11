@@ -444,7 +444,11 @@ fn clean_removes_runtime_files() {
     std::fs::write(tmp.path().join("insilo-gate.jsonl"), "gate line\n").unwrap();
     std::fs::write(tmp.path().join(".mcp.json"), "{}").unwrap();
     // Also create a file that should NOT be removed.
-    std::fs::write(tmp.path().join("insilo.toml"), "[sandbox]\nworkspace = \".\"").unwrap();
+    std::fs::write(
+        tmp.path().join("insilo.toml"),
+        "[sandbox]\nworkspace = \".\"",
+    )
+    .unwrap();
 
     let output = Command::new(insilo_bin())
         .args(["clean", "--workspace"])

@@ -60,7 +60,12 @@ pub fn proxy(args: ProxyArgs) -> i32 {
 
 // ── proxy stats ───────────────────────────────────────────────────────────────
 
-fn cmd_stats(workspace: PathBuf, since_threshold: Option<u64>, json: bool, session: Option<u32>) -> i32 {
+fn cmd_stats(
+    workspace: PathBuf,
+    since_threshold: Option<u64>,
+    json: bool,
+    session: Option<u32>,
+) -> i32 {
     let log_path = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.clone())
@@ -777,7 +782,8 @@ mod tests {
                 None,
                 false,
                 false,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -800,7 +806,8 @@ mod tests {
                 None,
                 false,
                 false,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -824,7 +831,8 @@ mod tests {
                 None,
                 false,
                 false,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -842,7 +850,8 @@ mod tests {
                 None,
                 false,
                 false,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -865,7 +874,8 @@ mod tests {
                 None,
                 false,
                 false,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -888,7 +898,8 @@ mod tests {
                 None,
                 false,
                 false,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -911,7 +922,8 @@ mod tests {
                 None,
                 false,
                 false,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -929,7 +941,8 @@ mod tests {
                 None,
                 false,
                 false,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -952,7 +965,8 @@ mod tests {
                 None,
                 false,
                 true,
-                false, None
+                false,
+                None
             ),
             0
         );
@@ -1440,7 +1454,8 @@ mod tests {
                 None,
                 false,
                 false,
-                true, None
+                true,
+                None
             ),
             0
         );
@@ -1464,7 +1479,8 @@ mod tests {
                 None,
                 false,
                 false,
-                true, None
+                true,
+                None
             ),
             0
         );
@@ -1506,7 +1522,10 @@ mod tests {
         ];
         let dir = write_log(entries);
         // With a threshold that excludes the old entry.
-        assert_eq!(cmd_stats(dir.path().to_path_buf(), Some(5000), false, None), 0);
+        assert_eq!(
+            cmd_stats(dir.path().to_path_buf(), Some(5000), false, None),
+            0
+        );
     }
 
     #[test]

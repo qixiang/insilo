@@ -90,10 +90,7 @@ impl BrokerState {
 /// removed before binding.
 ///
 /// Returns `Ok(true)` when a new broker thread has been started.
-pub fn try_start_broker(
-    sock_path: &Path,
-    running: Arc<AtomicBool>,
-) -> anyhow::Result<bool> {
+pub fn try_start_broker(sock_path: &Path, running: Arc<AtomicBool>) -> anyhow::Result<bool> {
     // Check for existing socket.
     if sock_path.exists() {
         match UnixStream::connect(sock_path) {
@@ -152,16 +149,10 @@ fn run_broker(listener: UnixListener, running: Arc<AtomicBool>) {
 
 /// Read the hello message to identify whether this is a gate or TUI connection,
 /// then dispatch to the appropriate handler.
-fn handle_connection(
-    stream: UnixStream,
-    state: Arc<BrokerState>,
-    running: Arc<AtomicBool>,
-) {
+fn handle_connection(stream: UnixStream, state: Arc<BrokerState>, running: Arc<AtomicBool>) {
     stream.set_nonblocking(false).ok();
     // Set a read timeout for the hello message.
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .ok();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
 
     let reader_stream = match stream.try_clone() {
         Ok(s) => s,
@@ -279,10 +270,7 @@ fn handle_gate_reader(
                         pending.remove(&bid);
                         drop(pending);
                         let resolved_msg = json!({"op": "resolved", "id": bid});
-                        broadcast_to_tuis(
-                            &state,
-                            &serde_json::to_string(&resolved_msg).unwrap(),
-                        );
+                        broadcast_to_tuis(&state, &serde_json::to_string(&resolved_msg).unwrap());
                     }
                 }
             }
@@ -357,10 +345,7 @@ fn handle_tui_reader(
                 // Remove from pending and notify all TUIs of resolution.
                 state.pending.lock().unwrap().remove(&broker_id);
                 let resolved_msg = json!({"op": "resolved", "id": broker_id});
-                broadcast_to_tuis(
-                    &state,
-                    &serde_json::to_string(&resolved_msg).unwrap(),
-                );
+                broadcast_to_tuis(&state, &serde_json::to_string(&resolved_msg).unwrap());
             }
         }
     }

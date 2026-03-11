@@ -347,7 +347,10 @@ fn make_queue_approver(
 
 /// Parse the `INSILO_GATE_TIMEOUT_SECS` env var into an optional `Duration`.
 fn read_timeout() -> Option<Duration> {
-    let secs: u64 = std::env::var("INSILO_GATE_TIMEOUT_SECS").ok()?.parse().ok()?;
+    let secs: u64 = std::env::var("INSILO_GATE_TIMEOUT_SECS")
+        .ok()?
+        .parse()
+        .ok()?;
     if secs == 0 {
         None
     } else {

@@ -169,7 +169,7 @@ pub fn run_tui(
             app.deny_all();
             return Ok(());
         }
-        if queue.lock().unwrap().len() > 0 {
+        if !queue.lock().unwrap().is_empty() {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));

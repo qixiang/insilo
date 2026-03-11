@@ -365,9 +365,7 @@ pub fn find_global_config() -> Option<PathBuf> {
 /// Deep-merge two TOML tables.  `overlay` keys override `base` keys.
 /// Both tables must be `toml::Value::Table`.
 fn merge_toml_tables(base: &mut toml::Value, overlay: toml::Value) {
-    if let (toml::Value::Table(base_tbl), toml::Value::Table(overlay_tbl)) =
-        (base, overlay)
-    {
+    if let (toml::Value::Table(base_tbl), toml::Value::Table(overlay_tbl)) = (base, overlay) {
         for (key, overlay_val) in overlay_tbl {
             match base_tbl.get_mut(&key) {
                 Some(base_val) if base_val.is_table() && overlay_val.is_table() => {
@@ -928,10 +926,9 @@ mod tests {
 
     #[test]
     fn merge_toml_tables_project_overrides_scalar() {
-        let mut base: toml::Value =
-            "[sandbox]\nworkspace = \".\"\n[security]\nseccomp = false\n"
-                .parse()
-                .unwrap();
+        let mut base: toml::Value = "[sandbox]\nworkspace = \".\"\n[security]\nseccomp = false\n"
+            .parse()
+            .unwrap();
         let overlay: toml::Value = "[security]\nseccomp = true\n".parse().unwrap();
         merge_toml_tables(&mut base, overlay);
         let cfg: Config = base.try_into().unwrap();
@@ -944,12 +941,16 @@ mod tests {
             "[sandbox]\nworkspace = \".\"\nread_only_paths = [\"/opt/docs\"]\n"
                 .parse()
                 .unwrap();
-        let overlay: toml::Value =
-            "[sandbox]\nread_only_paths = [\"/local/.cargo\"]\n".parse().unwrap();
+        let overlay: toml::Value = "[sandbox]\nread_only_paths = [\"/local/.cargo\"]\n"
+            .parse()
+            .unwrap();
         merge_toml_tables(&mut base, overlay);
         let cfg: Config = base.try_into().unwrap();
         // Project list replaces global list (not appended).
-        assert_eq!(cfg.sandbox.read_only_paths, vec![PathBuf::from("/local/.cargo")]);
+        assert_eq!(
+            cfg.sandbox.read_only_paths,
+            vec![PathBuf::from("/local/.cargo")]
+        );
     }
 
     #[test]
@@ -958,14 +959,16 @@ mod tests {
             "[sandbox]\nworkspace = \".\"\nread_only_paths = [\"/opt/docs\"]\n[security]\nseccomp_profile = \"allowlist\"\n"
                 .parse()
                 .unwrap();
-        let overlay: toml::Value =
-            "[sandbox]\nworkspace = \"/tmp/project\"\n".parse().unwrap();
+        let overlay: toml::Value = "[sandbox]\nworkspace = \"/tmp/project\"\n".parse().unwrap();
         merge_toml_tables(&mut base, overlay);
         let cfg: Config = base.try_into().unwrap();
         // Project overrides workspace.
         assert_eq!(cfg.sandbox.workspace, PathBuf::from("/tmp/project"));
         // Global-only fields preserved.
-        assert_eq!(cfg.sandbox.read_only_paths, vec![PathBuf::from("/opt/docs")]);
+        assert_eq!(
+            cfg.sandbox.read_only_paths,
+            vec![PathBuf::from("/opt/docs")]
+        );
         assert_eq!(cfg.security.seccomp_profile.as_deref(), Some("allowlist"));
     }
 
@@ -985,11 +988,7 @@ mod tests {
         // Create a project config.
         let project_dir = tempfile::tempdir().unwrap();
         let project_cfg = project_dir.path().join("insilo.toml");
-        std::fs::write(
-            &project_cfg,
-            "[sandbox]\nworkspace = \"/tmp/project\"\n",
-        )
-        .unwrap();
+        std::fs::write(&project_cfg, "[sandbox]\nworkspace = \"/tmp/project\"\n").unwrap();
 
         // Point env vars at our test files.
         let orig_global = std::env::var("INSILO_GLOBAL_CONFIG").ok();
@@ -997,8 +996,7 @@ mod tests {
         std::env::set_var("INSILO_GLOBAL_CONFIG", &global_cfg);
         std::env::remove_var("INSILO_CONFIG");
 
-        let (cfg, source, global_path) =
-            Config::load_with_source(Some(&project_cfg)).unwrap();
+        let (cfg, source, global_path) = Config::load_with_source(Some(&project_cfg)).unwrap();
 
         // Restore env.
         match orig_global {

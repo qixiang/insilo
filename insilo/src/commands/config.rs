@@ -2959,7 +2959,8 @@ mod tests {
         let issues = collect_issues(&cfg);
         assert!(issues.iter().any(|i| {
             i.severity == Severity::Warning
-                && i.message.contains("INSILO_TEST_DEFINITELY_UNSET_INHERIT_XYZ")
+                && i.message
+                    .contains("INSILO_TEST_DEFINITELY_UNSET_INHERIT_XYZ")
                 && i.message.contains("not set")
         }));
     }
@@ -3383,8 +3384,7 @@ mod tests {
     #[test]
     fn read_only_transparent_hugepage_is_redundant() {
         let mut cfg = base_cfg();
-        cfg.sandbox.read_only_paths =
-            vec![PathBuf::from("/sys/kernel/mm/transparent_hugepage")];
+        cfg.sandbox.read_only_paths = vec![PathBuf::from("/sys/kernel/mm/transparent_hugepage")];
         let issues = collect_issues(&cfg);
         assert!(issues.iter().any(|i| {
             i.severity == Severity::Warning
@@ -3521,10 +3521,7 @@ mod tests {
 
     #[test]
     fn find_duplicate_strings_ci_case_insensitive() {
-        let list: Vec<String> = vec![
-            "api.anthropic.com".into(),
-            "API.ANTHROPIC.COM".into(),
-        ];
+        let list: Vec<String> = vec!["api.anthropic.com".into(), "API.ANTHROPIC.COM".into()];
         let dupes = find_duplicate_strings_ci(&list);
         assert_eq!(dupes, vec!["API.ANTHROPIC.COM"]);
     }
@@ -3538,10 +3535,7 @@ mod tests {
     #[test]
     fn allow_hosts_case_insensitive_duplicate_is_warning() {
         let mut cfg = base_cfg();
-        cfg.network.allow_hosts = vec![
-            "api.anthropic.com".into(),
-            "API.ANTHROPIC.COM".into(),
-        ];
+        cfg.network.allow_hosts = vec!["api.anthropic.com".into(), "API.ANTHROPIC.COM".into()];
         let issues = collect_issues(&cfg);
         assert!(
             issues.iter().any(|i| {

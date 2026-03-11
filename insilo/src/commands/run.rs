@@ -100,6 +100,7 @@ struct McpJsonGuard {
 }
 
 impl McpJsonGuard {
+    #[allow(clippy::too_many_arguments)]
     fn setup(
         workspace: &Path,
         gate_binary: &Path,
@@ -166,9 +167,7 @@ impl McpJsonGuard {
                 for arg in &term_args {
                     cmd.arg(arg);
                 }
-                cmd.arg(gate_binary)
-                    .arg("--tui-connect")
-                    .arg(&sock_path);
+                cmd.arg(gate_binary).arg("--tui-connect").arg(&sock_path);
                 if let Some(secs) = timeout_secs {
                     cmd.arg("--timeout").arg(secs.to_string());
                 }
@@ -1184,7 +1183,9 @@ fn print_exit_summary(exit_code: i32, elapsed: std::time::Duration) {
         format!("{red}{exit_code}{rst}")
     };
 
-    eprintln!("{bold}insilo{rst} session ended  {dim}exit {rst}{code_str}  {dim}duration {dur}{rst}");
+    eprintln!(
+        "{bold}insilo{rst} session ended  {dim}exit {rst}{code_str}  {dim}duration {dur}{rst}"
+    );
 }
 
 /// Print a startup banner to stderr summarising the active sandbox configuration.
@@ -1678,15 +1679,15 @@ async fn run_parent_async(
         let handle = reload_handle.clone();
         let cfg_path = config_path.clone();
         tokio::spawn(async move {
-            let mut sig = match tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::user_defined1(),
-            ) {
-                Ok(s) => s,
-                Err(e) => {
-                    warn!("cannot register SIGUSR1 handler: {e}");
-                    return;
-                }
-            };
+            let mut sig =
+                match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        warn!("cannot register SIGUSR1 handler: {e}");
+                        return;
+                    }
+                };
             loop {
                 sig.recv().await;
                 reload_config(&handle, cfg_path.as_deref());
@@ -1946,7 +1947,12 @@ fn run_with_namespace(
                 access_log,
                 zone2_limiter,
                 child_pid,
-                move || Ok(wait_status_to_code(nix::sys::wait::waitpid(child_pid_nix, None)?)),
+                move || {
+                    Ok(wait_status_to_code(nix::sys::wait::waitpid(
+                        child_pid_nix,
+                        None,
+                    )?))
+                },
                 timeout,
                 "sandbox",
                 config_path,
@@ -2155,7 +2161,12 @@ fn run_with_vm(
                 access_log,
                 zone2_limiter,
                 child_pid,
-                move || Ok(wait_status_to_code(nix::sys::wait::waitpid(child_pid_nix, None)?)),
+                move || {
+                    Ok(wait_status_to_code(nix::sys::wait::waitpid(
+                        child_pid_nix,
+                        None,
+                    )?))
+                },
                 timeout,
                 "VM",
                 config_path,
@@ -2385,7 +2396,17 @@ mod tests {
     #[test]
     fn startup_banner_no_zone1_hosts() {
         let cfg = make_cfg(true, vec![], false, false, false);
-        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()], None, None);
+        print_startup_banner(
+            &cfg,
+            1234,
+            5678,
+            None,
+            true,
+            None,
+            &["test".into()],
+            None,
+            None,
+        );
     }
 
     #[test]
@@ -2397,7 +2418,17 @@ mod tests {
             false,
             false,
         );
-        print_startup_banner(&cfg, 1234, 5678, None, true, None, &["test".into()], None, None);
+        print_startup_banner(
+            &cfg,
+            1234,
+            5678,
+            None,
+            true,
+            None,
+            &["test".into()],
+            None,
+            None,
+        );
     }
 
     #[test]
@@ -2446,7 +2477,17 @@ mod tests {
                 allowed_tools: vec!["read_file".into(), "bash".into()],
             },
         };
-        print_startup_banner(&cfg, 9999, 4444, None, true, None, &["test".into()], None, None);
+        print_startup_banner(
+            &cfg,
+            9999,
+            4444,
+            None,
+            true,
+            None,
+            &["test".into()],
+            None,
+            None,
+        );
     }
 
     #[test]

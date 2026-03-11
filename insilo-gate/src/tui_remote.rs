@@ -91,9 +91,7 @@ pub fn spawn_remote_tui(
     for arg in &term_args {
         cmd.arg(arg);
     }
-    cmd.arg(&self_bin)
-        .arg("--tui-connect")
-        .arg(&sock_path);
+    cmd.arg(&self_bin).arg("--tui-connect").arg(&sock_path);
     if let Some(t) = timeout {
         cmd.arg("--timeout").arg(t.as_secs().to_string());
     }
@@ -105,10 +103,7 @@ pub fn spawn_remote_tui(
         .spawn()
         .ok()?;
 
-    eprintln!(
-        "insilo-gate: TUI opened in {term_bin} (pid {})",
-        child.id()
-    );
+    eprintln!("insilo-gate: TUI opened in {term_bin} (pid {})", child.id());
 
     Some(std::thread::spawn(move || {
         let _sock_dir = sock_dir;
@@ -118,11 +113,7 @@ pub fn spawn_remote_tui(
 }
 
 /// Accept one TUI client connection and bridge queue ↔ socket until shutdown.
-fn run_server(
-    listener: UnixListener,
-    queue: SharedQueue,
-    running: Arc<AtomicBool>,
-) -> Result<()> {
+fn run_server(listener: UnixListener, queue: SharedQueue, running: Arc<AtomicBool>) -> Result<()> {
     listener.set_nonblocking(true)?;
 
     // Wait for the TUI client to connect.
@@ -430,8 +421,7 @@ pub fn run_tui_client(sock_path: &Path, timeout: Option<Duration>) -> Result<()>
                                     "approved": approved,
                                 });
                                 if let Ok(mut w) = w.lock() {
-                                    let _ =
-                                        writeln!(w, "{}", serde_json::to_string(&msg).unwrap());
+                                    let _ = writeln!(w, "{}", serde_json::to_string(&msg).unwrap());
                                     let _ = w.flush();
                                 }
                             }
