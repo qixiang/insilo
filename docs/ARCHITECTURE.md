@@ -136,7 +136,7 @@ in `pre_exec` (single-threaded, after fork).
 | Module | Purpose |
 |---|---|
 | `landlock.rs` | Filesystem access control (workspace rw, system paths ro) |
-| `seccomp.rs` | Syscall allowlist (BPF filter, deny with EPERM) |
+| `seccomp.rs` | Syscall filtering (BPF denylist/allowlist, deny with EPERM) |
 | `caps.rs` | Linux capability types (`CapHeader`, `CapData`, `capget`, `capset`) |
 | `namespace.rs` | User + network namespace creation, uid/gid mapping, sync pipe |
 | `netns.rs` | veth pair setup, nftables DNAT, IP routing rules |

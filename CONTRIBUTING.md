@@ -62,6 +62,7 @@ insilo/
 │       ├── main.rs           init_tracing(), dispatch
 │       ├── cli.rs            Cli struct, Command enum, RunArgs
 │       ├── config.rs         Config structs + serde + auto-discovery
+│       ├── mangen.rs         man page generator (insilo-mangen binary target)
 │       └── commands/
 │           ├── run.rs        `insilo run` (sandbox orchestration)
 │           ├── config.rs     `insilo config {show,validate,diff,explain,check-host}`
@@ -77,7 +78,7 @@ insilo/
 ├── insilo-sandbox/             library -- compute isolation
 │   └── src/
 │       ├── landlock.rs       Landlock filesystem rules
-│       ├── seccomp.rs        seccomp-BPF syscall allowlist
+│       ├── seccomp.rs        seccomp-BPF syscall filtering (denylist/allowlist)
 │       ├── caps.rs           Linux capability types (shared)
 │       ├── namespace.rs      CLONE_NEWUSER|NEWNET + uid/gid mapping
 │       ├── netns.rs          veth pairs + nftables DNAT
@@ -98,7 +99,6 @@ insilo/
 │       ├── main.rs           MCP JSON-RPC server + approval logic
 │       └── tui.rs            Terminal approval UI (ratatui)
 │
-└── insilo-mangen/              binary -- man page generator
 ```
 
 ### Crate responsibilities
@@ -109,7 +109,6 @@ insilo/
 | `insilo-sandbox` | library | Landlock, seccomp, namespaces, VM -- no async |
 | `insilo-proxy` | library | HTTP proxy, DNS filter, TLS, secrets -- async (tokio) |
 | `insilo-gate` | binary | MCP gate server with TUI |
-| `insilo-mangen` | binary | Generates man pages from clap definitions |
 
 **Key design rule:** `insilo-sandbox` is synchronous and runs in `pre_exec` (after
 `fork()`, before `exec()`). `insilo-proxy` is async and only starts in the parent
@@ -152,7 +151,7 @@ make ci            # fmt-check + lint + test (same as CI pipeline)
 ## Testing
 
 ```bash
-# Full test suite (~1155 tests, runs in ~1s)
+# Full test suite (~1200 tests, runs in ~1s)
 cargo test
 
 # Individual crates

@@ -7,7 +7,7 @@ This guide covers installing and using insilo to sandbox AI coding agents.
 ## What is insilo?
 
 insilo is a Linux sandbox for AI agent processes (Claude Code, OpenCode, Aider,
-Codex CLI, etc.). It wraps any command with three independent defence layers:
+Codex CLI, etc.). It wraps any command with four independent defence layers:
 
 | Layer | What it does |
 |---|---|

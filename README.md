@@ -1,7 +1,7 @@
 # insilo — AI Agent Sandbox
 
 A Linux sandbox for AI agent processes (Claude Code, OpenCode, Aider, etc.)
-with three independent defence layers:
+with four independent defence layers:
 
 | Layer | Mechanism | What it stops |
 |---|---|---|
@@ -74,7 +74,7 @@ make ci                  # fmt-check + clippy + test
 ## Testing
 
 ```bash
-cargo test               # full suite (1155 tests, ~1s)
+cargo test               # full suite (~1200 tests, ~1s)
 cargo test -p insilo-proxy # proxy/DNS tests only
 cargo test -p insilo-sandbox # Landlock/seccomp/namespace tests only
 ```
